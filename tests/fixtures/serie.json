@@ -1,0 +1,16 @@
+{
+  "me": {
+    "id": "me",
+    "name": "Mega Evolution",
+    "sets": [
+      {"id": "me01", "name": "Mega Evolution"}
+    ]
+  },
+  "sv": {
+    "id": "sv",
+    "name": "Scarlet & Violet",
+    "sets": [
+      {"id": "sv01", "name": "Scarlet & Violet"}
+    ]
+  }
+}

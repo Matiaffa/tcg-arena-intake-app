@@ -1,0 +1,5 @@
+[
+  {"id": "sv", "name": "Scarlet & Violet", "logo": "https://assets.example/sv"},
+  {"id": "swsh", "name": "Sword & Shield", "logo": "https://assets.example/swsh"},
+  {"id": "me", "name": "Mega Evolution", "logo": null}
+]

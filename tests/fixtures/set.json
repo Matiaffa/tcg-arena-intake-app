@@ -1,0 +1,25 @@
+{
+  "me01": {
+    "id": "me01",
+    "name": "Mega Evolution",
+    "logo": null,
+    "symbol": "https://assets.example/me01/symbol",
+    "cardCount": {"total": 2, "official": 2},
+    "cards": [
+      {"id": "me01-001", "localId": "001", "name": "Bulbasaur", "image": "https://assets.example/me01-001"},
+      {"id": "me01-002", "localId": "002", "name": "Ivysaur"}
+    ]
+  },
+  "sv01": {
+    "id": "sv01",
+    "name": "Scarlet & Violet",
+    "logo": "https://assets.example/sv01/logo",
+    "symbol": "https://assets.example/sv01/symbol",
+    "cardCount": {"total": 3, "official": 2},
+    "cards": [
+      {"id": "sv01-001", "localId": "001", "name": "Pineco", "image": "https://assets.example/sv01-001"},
+      {"id": "sv01-001", "localId": "001", "name": "Pineco", "image": "https://assets.example/sv01-001"},
+      {"id": "sv01-002", "localId": "002", "name": "Heracross", "image": null}
+    ]
+  }
+}
