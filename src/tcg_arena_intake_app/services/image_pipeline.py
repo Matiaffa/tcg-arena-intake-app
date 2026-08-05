@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import time
 from dataclasses import dataclass
 from io import BytesIO
@@ -14,12 +15,19 @@ from tcg_arena_intake_app.config import MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS
 from tcg_arena_intake_app.models import CardDetection, ImagePreview, ScanResult
 from tcg_arena_intake_app.services.ocr import OcrProcessingError, analyze_ocr
 
-SUPPORTED_PIL_FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
+SUPPORTED_PIL_FORMATS = {
+    "JPEG": "image/jpeg",
+    "MPO": "image/jpeg",
+    "PNG": "image/png",
+    "WEBP": "image/webp",
+}
 CARD_ASPECT_RATIO = 63 / 88
 DETECTION_MAX_DIMENSION = 1600
 PREVIEW_MAX_DIMENSION = 1400
 ALREADY_CROPPED_ASPECT_TOLERANCE = 0.075
 ALREADY_CROPPED_MIN_DIMENSION = 240
+DETECTION_CLOSE_KERNEL_SIZES = (5, 9, 15)
+LANDSCAPE_ROTATION_RATIO = 1.12
 
 DetectionMethod = Literal["perspective", "min_area_rect", "already_cropped", "fallback"]
 
@@ -51,6 +59,8 @@ def _decode_image(payload: bytes) -> tuple[np.ndarray, str]:
                     "Unsupported image format. Upload a JPEG, PNG, or WebP image.",
                     status_code=415,
                 )
+            if image_format == "MPO":
+                opened.seek(0)
             width, height = opened.size
             if width < 2 or height < 2:
                 raise ImagePipelineError("The uploaded image has invalid dimensions.")
@@ -169,9 +179,91 @@ def _warp_card(image: np.ndarray, points: np.ndarray) -> tuple[np.ndarray, int]:
 
 
 def _portrait_fallback(image: np.ndarray) -> tuple[np.ndarray, int]:
-    if image.shape[1] > image.shape[0]:
+    if image.shape[1] > image.shape[0] * LANDSCAPE_ROTATION_RATIO:
         return cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE), 90
     return image.copy(), 0
+
+
+def _rotate_bound(image: np.ndarray, angle: float) -> np.ndarray:
+    height, width = image.shape[:2]
+    center = (width / 2, height / 2)
+    transform = cv2.getRotationMatrix2D(center, angle, 1.0)
+    cosine = abs(transform[0, 0])
+    sine = abs(transform[0, 1])
+    output_width = max(2, int(height * sine + width * cosine))
+    output_height = max(2, int(height * cosine + width * sine))
+    transform[0, 2] += output_width / 2 - center[0]
+    transform[1, 2] += output_height / 2 - center[1]
+    return cv2.warpAffine(
+        image,
+        transform,
+        (output_width, output_height),
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(255, 255, 255),
+    )
+
+
+def _deskew_partial_card(image: np.ndarray) -> tuple[np.ndarray, float]:
+    """Deskew a partial card only when long horizontal edges strongly agree."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(gray, 50, 150)
+    minimum_line_length = max(40, round(min(image.shape[:2]) * 0.25))
+    lines = cv2.HoughLinesP(
+        edges,
+        1,
+        np.pi / 180,
+        80,
+        minLineLength=minimum_line_length,
+        maxLineGap=30,
+    )
+    if lines is None:
+        return image, 0.0
+
+    line_segments = np.asarray(lines).reshape(-1, 4)
+
+    angles: list[float] = []
+    for x1, y1, x2, y2 in line_segments:
+        angle = math.degrees(math.atan2(y2 - y1, x2 - x1))
+        length = math.hypot(x2 - x1, y2 - y1)
+        if -35 <= angle <= 35:
+            angles.extend([angle] * max(1, round(length / 100)))
+
+    if len(angles) < 5:
+        return image, 0.0
+
+    median_angle = float(np.median(angles))
+    agreeing = [angle for angle in angles if abs(angle - median_angle) <= 4]
+    if len(agreeing) < len(angles) * 0.5 or not 3 <= abs(median_angle) <= 30:
+        return image, 0.0
+    return _rotate_bound(image, median_angle), median_angle
+
+
+def _crop_visible_card_content(image: np.ndarray) -> np.ndarray:
+    """Trim obvious neutral canvas around a deskewed partial card."""
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+    saturation = hsv[:, :, 1]
+    value = hsv[:, :, 2]
+    mask = np.where((saturation >= 28) | (value <= 190), 255, 0).astype(np.uint8)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return image
+
+    contour = max(contours, key=cv2.contourArea)
+    image_area = float(image.shape[0] * image.shape[1])
+    if cv2.contourArea(contour) < image_area * 0.12:
+        return image
+
+    x, y, width, height = cv2.boundingRect(contour)
+    padding_x = round(width * 0.025)
+    padding_y = round(height * 0.025)
+    x0 = max(0, x - padding_x)
+    y0 = max(0, y - padding_y)
+    x1 = min(image.shape[1], x + width + padding_x)
+    y1 = min(image.shape[0], y + height + padding_y)
+    cropped = image[y0:y1, x0:x1]
+    return cropped if cropped.size else image
 
 
 def _already_cropped_score(image: np.ndarray) -> float:
@@ -198,20 +290,9 @@ def _already_cropped_score(image: np.ndarray) -> float:
     return min(0.78 + aspect_score * 0.16 + detail_score * 0.06, 0.99)
 
 
-def detect_and_correct_card(image: np.ndarray) -> CorrectedCard:
-    """Detect, normalize, and perspective-correct a Pokémon card image."""
-    portrait, initial_rotation = _portrait_fallback(image)
-    already_cropped_score = _already_cropped_score(portrait)
-    if already_cropped_score > 0:
-        return CorrectedCard(
-            image=portrait,
-            detected=True,
-            confidence=float(round(already_cropped_score, 4)),
-            rotation_degrees=initial_rotation,
-            method="already_cropped",
-            warning=None,
-        )
-
+def _find_card_candidate(
+    image: np.ndarray,
+) -> tuple[np.ndarray | None, float, DetectionMethod, float]:
     height, width = image.shape[:2]
     scale = min(1.0, DETECTION_MAX_DIMENSION / max(height, width))
     analysis = (
@@ -230,61 +311,100 @@ def detect_and_correct_card(image: np.ndarray) -> CorrectedCard:
     lower = int(max(25, 0.60 * median))
     upper = int(min(255, max(lower + 40, 1.40 * median)))
     edges = cv2.Canny(blurred, lower, upper)
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
-    closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=2)
-    contours, _ = cv2.findContours(closed, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-
     image_area = float(analysis.shape[0] * analysis.shape[1])
     best_points: np.ndarray | None = None
     best_score = 0.0
     best_method: DetectionMethod = "fallback"
 
-    for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:40]:
-        contour_area = float(cv2.contourArea(contour))
-        if contour_area < image_area * 0.08:
-            continue
+    for kernel_size in DETECTION_CLOSE_KERNEL_SIZES:
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kernel_size, kernel_size))
+        closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=2)
+        contours, _ = cv2.findContours(closed, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
 
-        perimeter = cv2.arcLength(contour, True)
-        approximation = cv2.approxPolyDP(contour, 0.02 * perimeter, True)
-        if len(approximation) == 4 and cv2.isContourConvex(approximation):
-            points = approximation.reshape(4, 2).astype(np.float32)
-            score = min(_candidate_score(points, contour_area, image_area) + 0.03, 1.0)
-            if score > best_score:
-                best_points = points
-                best_score = score
-                best_method = "perspective"
+        for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:50]:
+            contour_area = float(cv2.contourArea(contour))
+            if contour_area < image_area * 0.08:
+                continue
 
-        rectangle_candidate = _min_area_candidate(contour, image_area)
-        if rectangle_candidate is None:
-            continue
-        rectangle_points, rectangle_score = rectangle_candidate
-        if rectangle_score > best_score:
-            best_points = rectangle_points
-            best_score = rectangle_score
-            best_method = "min_area_rect"
+            perimeter = cv2.arcLength(contour, True)
+            approximation = cv2.approxPolyDP(contour, 0.02 * perimeter, True)
+            if len(approximation) == 4 and cv2.isContourConvex(approximation):
+                points = approximation.reshape(4, 2).astype(np.float32)
+                score = min(_candidate_score(points, contour_area, image_area) + 0.03, 1.0)
+                if score > best_score:
+                    best_points = points
+                    best_score = score
+                    best_method = "perspective"
 
-    if best_points is None or best_score < 0.45:
-        fallback, rotation = _portrait_fallback(image)
+            rectangle_candidate = _min_area_candidate(contour, image_area)
+            if rectangle_candidate is None:
+                continue
+            rectangle_points, rectangle_score = rectangle_candidate
+            if rectangle_score > best_score:
+                best_points = rectangle_points
+                best_score = rectangle_score
+                best_method = "min_area_rect"
+
+    return best_points, best_score, best_method, scale
+
+
+def detect_and_correct_card(image: np.ndarray) -> CorrectedCard:
+    """Detect, normalize, and perspective-correct a Pokémon card image."""
+    portrait, initial_rotation = _portrait_fallback(image)
+    already_cropped_score = _already_cropped_score(portrait)
+    best_points, best_score, best_method, scale = _find_card_candidate(image)
+
+    candidate_coverage = 0.0
+    if best_points is not None:
+        analysis_area = float(round(image.shape[0] * scale) * round(image.shape[1] * scale))
+        candidate_coverage = float(cv2.contourArea(best_points)) / max(analysis_area, 1.0)
+
+    if already_cropped_score > 0 and candidate_coverage >= 0.80:
         return CorrectedCard(
-            image=fallback,
-            detected=False,
-            confidence=0.0,
-            rotation_degrees=rotation,
-            method="fallback",
-            warning="No reliable card border was detected; the full image is being used.",
+            image=portrait,
+            detected=True,
+            confidence=float(round(already_cropped_score, 4)),
+            rotation_degrees=initial_rotation,
+            method="already_cropped",
+            warning=None,
         )
 
-    original_points = best_points / scale
-    corrected, rotation = _warp_card(image, original_points)
-    warning = None
-    if best_score < 0.62:
-        warning = "The card border was detected with limited confidence; verify the crop."
+    if best_points is not None and best_score >= 0.45:
+        original_points = best_points / scale
+        corrected, rotation = _warp_card(image, original_points)
+        warning = None
+        if best_score < 0.62:
+            warning = "The card border was detected with limited confidence; verify the crop."
+        return CorrectedCard(
+            image=corrected,
+            detected=True,
+            confidence=float(round(min(best_score, 1.0), 4)),
+            rotation_degrees=rotation,
+            method=best_method,
+            warning=warning,
+        )
+
+    if already_cropped_score > 0:
+        return CorrectedCard(
+            image=portrait,
+            detected=True,
+            confidence=float(round(already_cropped_score, 4)),
+            rotation_degrees=initial_rotation,
+            method="already_cropped",
+            warning=None,
+        )
+
+    fallback, deskew_angle = _deskew_partial_card(portrait)
+    warning = "No reliable full card border was detected; the visible image is being used."
+    if deskew_angle:
+        fallback = _crop_visible_card_content(fallback)
+        warning += " A strong partial border was used to reduce tilt."
     return CorrectedCard(
-        image=corrected,
-        detected=True,
-        confidence=float(round(min(best_score, 1.0), 4)),
-        rotation_degrees=rotation,
-        method=best_method,
+        image=fallback,
+        detected=False,
+        confidence=0.0,
+        rotation_degrees=initial_rotation,
+        method="fallback",
         warning=warning,
     )
 

@@ -233,15 +233,84 @@ class CardDetection(BaseModel):
     warning: str | None = None
 
 
+class OcrScriptEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    latin_count: int = Field(ge=0, default=0)
+    hiragana_count: int = Field(ge=0, default=0)
+    katakana_count: int = Field(ge=0, default=0)
+    han_count: int = Field(ge=0, default=0)
+
+
+class OcrLanguagePass(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    catalog_language: str
+    tesseract_language: str
+    orientation_degrees: int
+    confidence: float = Field(ge=0.0, le=1.0)
+    language_score: float = Field(ge=0.0, le=1.0)
+    card_name_hint: str | None = None
+    collector_numbers: list[str] = Field(default_factory=list)
+    identifier_hints: list[str] = Field(default_factory=list)
+    raw_text: str = ""
+    script_evidence: OcrScriptEvidence = Field(default_factory=OcrScriptEvidence)
+
+
 class OcrAnalysis(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     orientation_degrees: int
     confidence: float = Field(ge=0.0, le=1.0)
+    selected_language: str | None = None
+    language_confidence: float = Field(ge=0.0, le=1.0, default=0.0)
     card_name_hint: str | None = None
     collector_numbers: list[str] = Field(default_factory=list)
+    identifier_hints: list[str] = Field(default_factory=list)
     raw_text: str = ""
+    passes: list[OcrLanguagePass] = Field(default_factory=list)
     warning: str | None = None
+
+
+class MatchSignal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str
+    label: str
+    contribution: float = Field(ge=-1.0, le=1.0)
+
+
+class CardMatchCandidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rank: int = Field(ge=1)
+    catalog_key: str
+    language: str
+    card_id: str
+    local_id: str
+    name: str
+    set_id: str | None = None
+    set_name: str | None = None
+    series_id: str | None = None
+    series_name: str | None = None
+    collector_number: str | None = None
+    reference_image_url: str | None = None
+    evidence_score: float = Field(ge=0.0, le=1.0)
+    name_similarity: float = Field(ge=0.0, le=100.0)
+    identifier_matched: bool = False
+    metadata_complete: bool = True
+    signals: list[MatchSignal] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class CardMatchingResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["reliable", "review", "no_match", "catalog_unavailable"]
+    candidates: list[CardMatchCandidate] = Field(default_factory=list)
+    warning: str | None = None
+    catalog_fingerprint: str | None = None
+    processing_ms: int = Field(ge=0, default=0)
 
 
 class ScanResult(BaseModel):
@@ -253,4 +322,5 @@ class ScanResult(BaseModel):
     corrected: ImagePreview
     detection: CardDetection
     ocr: OcrAnalysis
+    matching: CardMatchingResult | None = None
     processing_ms: int = Field(ge=0)

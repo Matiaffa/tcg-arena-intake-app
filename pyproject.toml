@@ -1,7 +1,7 @@
 [project]
 name = "tcg-arena-intake-app"
-version = "0.3.0"
-description = "Local multilingual Pokémon card intake prototype with atomic TCGdex catalog snapshots."
+version = "0.4.0"
+description = "Local multilingual Pokémon card intake prototype with explainable TCGdex matching."
 readme = "README.md"
 authors = [
     { name = "Matiaffa", email = "matiaffaffa@gmail.com" }

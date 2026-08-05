@@ -67,6 +67,7 @@
       <dl class="result-metrics">
         <div><dt>Detection</dt><dd>{{ "%.0f"|format(scan.detection.confidence * 100) }}%</dd></div>
         <div><dt>OCR signal</dt><dd>{{ "%.0f"|format(scan.ocr.confidence * 100) }}%</dd></div>
+        <div><dt>Language</dt><dd>{{ scan.ocr.selected_language|upper if scan.ocr.selected_language else "?" }}</dd></div>
         <div><dt>Orientation</dt><dd>{{ scan.detection.rotation_degrees }}°</dd></div>
         <div><dt>Processing</dt><dd>{{ scan.processing_ms }} ms</dd></div>
       </dl>
@@ -98,16 +99,98 @@
           <div class="number-list">
             {% for number in scan.ocr.collector_numbers %}
             <span>{{ number }}</span>
-            {% else %}
-            <span class="empty-chip">No collector number detected</span>
+            {% endfor %}
+            {% for identifier in scan.ocr.identifier_hints if identifier not in scan.ocr.collector_numbers %}
+            <span>{{ identifier }}</span>
+            {% endfor %}
+            {% if not scan.ocr.collector_numbers and not scan.ocr.identifier_hints %}
+            <span class="empty-chip">No collector identifier detected</span>
+            {% endif %}
+          </div>
+          {% if scan.ocr.passes %}
+          <div class="ocr-pass-list">
+            {% for pass in scan.ocr.passes %}
+            <span class="ocr-pass {% if pass.catalog_language == scan.ocr.selected_language %}selected{% endif %}">
+              {{ pass.catalog_language|upper }} · {{ "%.0f"|format(pass.confidence * 100) }}% OCR · {{ "%.0f"|format(pass.language_score * 100) }}% script
+            </span>
             {% endfor %}
           </div>
+          {% endif %}
         </article>
         <details class="raw-ocr">
-          <summary>View raw OCR text</summary>
+          <summary>View multilingual OCR text</summary>
+          {% for pass in scan.ocr.passes %}
+          <h4>{{ pass.catalog_language|upper }} / {{ pass.tesseract_language }}</h4>
+          <pre>{{ pass.raw_text or "No OCR text returned." }}</pre>
+          {% else %}
           <pre>{{ scan.ocr.raw_text or "No OCR text returned." }}</pre>
+          {% endfor %}
         </details>
       </div>
+
+      {% if scan.matching %}
+      <section class="matching-section" aria-labelledby="matching-heading">
+        <div class="matching-heading">
+          <div>
+            <p class="eyebrow">Explainable catalog matching</p>
+            <h3 id="matching-heading">
+              {% if scan.matching.status == "reliable" %}Reliable candidate
+              {% elif scan.matching.status == "review" %}Review required
+              {% elif scan.matching.status == "catalog_unavailable" %}Catalog unavailable
+              {% else %}No reliable match{% endif %}
+            </h3>
+          </div>
+          <span class="status-badge {% if scan.matching.status == "reliable" %}success{% else %}warning{% endif %}">
+            {{ scan.matching.status|replace("_", " ")|title }} · {{ scan.matching.processing_ms }} ms
+          </span>
+        </div>
+
+        {% if scan.matching.warning %}
+        <div class="notice"><p>{{ scan.matching.warning }}</p></div>
+        {% endif %}
+
+        {% if scan.matching.candidates %}
+        <div class="candidate-grid">
+          {% for candidate in scan.matching.candidates %}
+          <article class="candidate-card {% if candidate.rank == 1 %}top-candidate{% endif %}">
+            <div class="candidate-image">
+              {% if candidate.reference_image_url %}
+              <img src="{{ candidate.reference_image_url }}" alt="TCGdex reference image for {{ candidate.name }}" loading="lazy">
+              {% else %}
+              <span>No reference image</span>
+              {% endif %}
+            </div>
+            <div class="candidate-content">
+              <div class="candidate-rank-row">
+                <span class="candidate-rank">#{{ candidate.rank }}</span>
+                <span class="language-code">{{ candidate.language|upper }}</span>
+                <strong>{{ "%.0f"|format(candidate.evidence_score * 100) }}% evidence</strong>
+              </div>
+              <h4>{{ candidate.name }}</h4>
+              <p class="candidate-meta">
+                {{ candidate.collector_number or candidate.local_id }}
+                {% if candidate.set_name %} · {{ candidate.set_name }}{% endif %}
+                {% if candidate.series_name %} · {{ candidate.series_name }}{% endif %}
+              </p>
+              <p class="candidate-id">{{ candidate.catalog_key }}</p>
+              <ul class="signal-list">
+                {% for signal in candidate.signals %}
+                <li class="{% if signal.contribution < 0 %}negative{% endif %}">
+                  <span>{{ signal.label }}</span>
+                  <strong>{{ "%+.2f"|format(signal.contribution) }}</strong>
+                </li>
+                {% endfor %}
+              </ul>
+              {% for warning in candidate.warnings %}
+              <p class="candidate-warning">{{ warning }}</p>
+              {% endfor %}
+            </div>
+          </article>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </section>
+      {% endif %}
     </section>
     {% endif %}
 
@@ -175,13 +258,13 @@
     <section class="scope-grid">
       <article class="panel compact">
         <p class="eyebrow">Current milestone</p>
-        <h2>Multilingual catalog foundation</h2>
-        <p>Atomic English and Japanese catalog snapshots, validation, retries, and migration-safe legacy handling.</p>
+        <h2>Explainable ranked matching</h2>
+        <p>Multilingual OCR evidence, language-aware catalog indexing, and top-three candidates without forced matches.</p>
       </article>
       <article class="panel compact">
         <p class="eyebrow">Next milestone</p>
-        <h2>Explainable ranked matching</h2>
-        <p>Detect language, compare OCR signals with the correct catalog, and return only meaningful card candidates.</p>
+        <h2>Correct / Incorrect review</h2>
+        <p>Record operator decisions locally and use confirmed matches to strengthen regression coverage.</p>
       </article>
     </section>
   </main>

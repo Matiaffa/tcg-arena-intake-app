@@ -10,6 +10,7 @@ from tcg_arena_intake_app.services.ocr import (
     analyze_ocr,
     extract_card_name_hint,
     extract_collector_numbers,
+    extract_identifier_hints,
 )
 
 
@@ -50,9 +51,10 @@ def test_title_reader_includes_tight_single_line_pass(monkeypatch) -> None:
         _image: np.ndarray,
         *,
         page_segmentation_mode: int,
+        tesseract_language: str = "eng",
         whitelist: str | None = None,
     ) -> OcrRead:
-        del whitelist
+        del tesseract_language, whitelist
         page_segmentation_modes.append(page_segmentation_mode)
         if page_segmentation_mode == 7:
             return OcrRead(text="Mega Greninja", mean_confidence=35.0)
@@ -62,9 +64,32 @@ def test_title_reader_includes_tight_single_line_pass(monkeypatch) -> None:
 
     selected = ocr._read_title(np.zeros((1048, 752, 3), dtype=np.uint8))
 
-    assert selected.text == "Mega Greninja"
-    assert page_segmentation_modes == [7, 6, 6]
+    assert extract_card_name_hint(selected.text) == "Mega Greninja"
+    assert page_segmentation_modes == [7, 11, 11, 11, 6, 11]
 
+
+
+def test_similar_title_readings_add_consensus_without_hiding_raw_evidence() -> None:
+    single = ocr._build_candidate(
+        0,
+        OcrRead(text="Eom lantis", mean_confidence=60.0),
+        OcrRead(text="085/084", mean_confidence=60.0),
+        OcrRead(text="", mean_confidence=0.0),
+        catalog_language="en",
+        tesseract_language="eng",
+    )
+    consensus = ocr._build_candidate(
+        0,
+        OcrRead(text="Eom lantis\nFom antis", mean_confidence=60.0),
+        OcrRead(text="085/084", mean_confidence=60.0),
+        OcrRead(text="", mean_confidence=0.0),
+        catalog_language="en",
+        tesseract_language="eng",
+    )
+
+    assert consensus.score > single.score
+    assert consensus.card_name_hint == "Eom lantis"
+    assert "Fom antis" in consensus.raw_text
 
 def test_tesseract_timeout_is_domain_error(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
@@ -92,6 +117,27 @@ def test_explicit_collector_number_beats_compact_high_confidence_read() -> None:
     assert extract_collector_numbers(selected.text) == ["116/086"]
 
 
+def test_compact_year_is_not_recovered_as_collector_number() -> None:
+    assert extract_collector_numbers("©2023 Pokémon / Nintendo") == []
+
+
+def test_isolated_single_digit_is_not_a_local_identifier_hint() -> None:
+    assert extract_identifier_hints("7") == []
+    assert extract_identifier_hints("7/12") == ["7"]
+
+
+def test_weighted_collector_regions_can_override_noisy_broad_read() -> None:
+    selected = ocr._best_collector_read(
+        [
+            OcrRead(text="3/7", mean_confidence=50.0),
+            OcrRead(text="177/165", mean_confidence=0.0),
+        ],
+        weights=[0.75, 1.50],
+    )
+
+    assert extract_collector_numbers(selected.text) == ["177/165"]
+
+
 def test_orientation_scoring_prefers_useful_rotated_text() -> None:
     calls = 0
 
@@ -110,3 +156,43 @@ def test_orientation_scoring_prefers_useful_rotated_text() -> None:
     assert result.card_name_hint == "Pikachu ex"
     assert result.collector_numbers == ["025/165"]
     assert result.confidence > 0.7
+
+
+def test_preserves_japanese_names_and_nfkc_suffixes() -> None:
+    assert extract_card_name_hint("ゲッコウガｅｘ", language="ja") == "ゲッコウガex"
+    assert extract_card_name_hint("特性", language="ja") is None
+    assert extract_card_name_hint("ぷぷやぷぷ", language="ja") is None
+
+
+def test_extracts_alphanumeric_and_symbolic_identifiers() -> None:
+    assert extract_collector_numbers("AR1 / 99") == ["AR1/99"]
+    assert extract_identifier_hints("AR1 / 99") == ["AR1"]
+    assert extract_identifier_hints("!") == ["!"]
+
+
+def test_multilingual_passes_select_japanese_script() -> None:
+    calls = {"en": 0, "ja": 0}
+
+    def english_reader(_image: np.ndarray, _psm: int) -> OcrRead:
+        calls["en"] += 1
+        return OcrRead(text="noise", mean_confidence=20.0)
+
+    def japanese_reader(_image: np.ndarray, _psm: int) -> OcrRead:
+        calls["ja"] += 1
+        if calls["ja"] == 1:
+            return OcrRead(text="ゲッコウガex", mean_confidence=91.0)
+        if calls["ja"] == 2:
+            return OcrRead(text="045/066", mean_confidence=88.0)
+        return OcrRead(text="", mean_confidence=0.0)
+
+    result = analyze_ocr(
+        np.zeros((600, 420, 3), dtype=np.uint8),
+        language_readers={"en": english_reader, "ja": japanese_reader},
+    )
+
+    assert result.selected_language == "ja"
+    assert result.card_name_hint == "ゲッコウガex"
+    assert result.collector_numbers == ["045/066"]
+    assert result.identifier_hints == ["045"]
+    assert {language_pass.catalog_language for language_pass in result.passes} == {"en", "ja"}
+    assert calls == {"en": 3, "ja": 3}

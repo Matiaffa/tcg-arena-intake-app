@@ -12,6 +12,7 @@ from tcg_arena_intake_app.services.image_pipeline import (
     CARD_ASPECT_RATIO,
     ImagePipelineError,
     _decode_image,
+    _deskew_partial_card,
     detect_and_correct_card,
 )
 
@@ -128,6 +129,15 @@ def test_fallback_normalizes_landscape_to_portrait() -> None:
     assert result.image.shape[:2] == (460, 260)
 
 
+def test_nearly_square_partial_image_is_not_rotated_just_two_pixels_wider() -> None:
+    image = np.full((500, 502, 3), 127, dtype=np.uint8)
+    result = detect_and_correct_card(image)
+
+    assert result.detected is False
+    assert result.rotation_degrees == 0
+    assert result.image.shape[:2] == (500, 502)
+
+
 def test_decode_respects_exif_orientation() -> None:
     image = Image.new("RGB", (320, 180), "white")
     exif = image.getexif()
@@ -139,6 +149,26 @@ def test_decode_respects_exif_orientation() -> None:
 
     assert content_type == "image/jpeg"
     assert decoded.shape[:2] == (320, 180)
+
+
+def test_decode_accepts_jpeg_compatible_mpo_first_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = BytesIO()
+    Image.new("RGB", (320, 440), "white").save(payload, format="JPEG")
+    original_open = Image.open
+
+    def open_as_mpo(*args: object, **kwargs: object) -> Image.Image:
+        opened = original_open(*args, **kwargs)
+        opened.format = "MPO"
+        return opened
+
+    monkeypatch.setattr(Image, "open", open_as_mpo)
+
+    decoded, content_type = _decode_image(payload.getvalue())
+
+    assert content_type == "image/jpeg"
+    assert decoded.shape[:2] == (440, 320)
 
 
 def test_decode_rejects_unsafe_dimensions_before_full_decode(
@@ -180,3 +210,39 @@ def test_decode_rejects_unsafe_pixel_count_before_full_decode(
 
     assert error.value.status_code == 413
     assert calls == []
+
+
+
+@pytest.mark.parametrize("nested_shape", [False, True])
+def test_partial_deskew_accepts_opencv_hough_line_shapes(
+    monkeypatch: pytest.MonkeyPatch,
+    nested_shape: bool,
+) -> None:
+    image = np.full((500, 350, 3), 127, dtype=np.uint8)
+    line_segments = np.array(
+        [
+            [20, 80, 220, 115],
+            [30, 130, 230, 165],
+            [40, 180, 240, 215],
+            [50, 230, 250, 265],
+            [60, 280, 260, 315],
+            [70, 330, 270, 365],
+        ],
+        dtype=np.int32,
+    )
+    hough_lines = (
+        line_segments.reshape(-1, 1, 4)
+        if nested_shape
+        else line_segments
+    )
+
+    monkeypatch.setattr(
+        cv2,
+        "HoughLinesP",
+        lambda *_args, **_kwargs: hough_lines,
+    )
+
+    corrected, angle = _deskew_partial_card(image)
+
+    assert angle == pytest.approx(9.926, abs=0.01)
+    assert corrected.shape != image.shape

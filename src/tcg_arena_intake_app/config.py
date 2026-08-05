@@ -7,6 +7,7 @@ from tcg_arena_intake_app import __version__
 
 APP_NAME = "TCG Arena Intake App"
 APP_VERSION = __version__
+OCR_LANGUAGE_MAP: dict[str, str] = {"en": "eng", "ja": "jpn"}
 TCGDEX_BASE_URL = "https://api.tcgdex.net/v2"
 CATALOG_SCHEMA_VERSION = 2
 LEGACY_CACHE_SCHEMA_VERSION = 1
@@ -35,6 +36,10 @@ SELECTED_SERIES_IDS_BY_LANGUAGE: dict[str, tuple[str, ...]] = {
 }
 TCGDEX_SYNC_CONCURRENCY = 4
 TCGDEX_RETRY_ATTEMPTS = 3
+MATCH_RELIABLE_SCORE = 0.82
+MATCH_RELIABLE_LEAD = 0.08
+MATCH_CANDIDATE_CUTOFF = 0.25
+MATCH_FUZZY_CANDIDATES_PER_LANGUAGE = 12
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 ALLOWED_IMAGE_MIME_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 MAX_IMAGE_DIMENSION = 6000

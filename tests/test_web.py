@@ -19,6 +19,8 @@ from tcg_arena_intake_app.models import (
     CatalogValidationSummary,
     ImagePreview,
     OcrAnalysis,
+    OcrLanguagePass,
+    OcrScriptEvidence,
     ScanResult,
 )
 from tcg_arena_intake_app.services.image_pipeline import ImagePipelineError
@@ -97,9 +99,26 @@ def _scan_result(*, raw_text: str = "Pikachu ex\n025/165") -> ScanResult:
         ocr=OcrAnalysis(
             orientation_degrees=0,
             confidence=0.86,
+            selected_language="en",
+            language_confidence=1.0,
             card_name_hint="Pikachu ex",
             collector_numbers=["025/165"],
+            identifier_hints=["025"],
             raw_text=raw_text,
+            passes=[
+                OcrLanguagePass(
+                    catalog_language="en",
+                    tesseract_language="eng",
+                    orientation_degrees=0,
+                    confidence=0.86,
+                    language_score=1.0,
+                    card_name_hint="Pikachu ex",
+                    collector_numbers=["025/165"],
+                    identifier_hints=["025"],
+                    raw_text=raw_text,
+                    script_evidence=OcrScriptEvidence(latin_count=9),
+                )
+            ],
         ),
         processing_ms=123,
     )
@@ -186,6 +205,7 @@ def test_browser_and_api_upload_return_scan_result(tmp_path: Path, jpeg_card_byt
     assert "data_url" not in api.json()["corrected"]
     assert "data:image" not in api.text
     assert "/scan-artifacts/" in browser.text
+    assert api.json()["matching"]["status"] == "catalog_unavailable"
 
 
 def test_browser_scan_artifact_serves_preview_without_embedding_base64(
@@ -414,3 +434,67 @@ def test_catalog_coverage_warning_and_language_metrics_are_rendered(tmp_path: Pa
     assert "50.0%" in page.text
     assert "cannot be searched or automatically matched" in page.text
     assert "Those records remain searchable" not in page.text
+
+
+def test_browser_and_api_render_explainable_ranked_candidate(
+    tmp_path: Path,
+    jpeg_card_bytes: bytes,
+) -> None:
+    manifest_path = tmp_path / "catalog-manifest.json"
+    catalog = _catalog("en")
+    catalog = catalog.model_copy(
+        update={
+            "sets": [
+                catalog.sets[0].model_copy(
+                    update={
+                        "card_count_total": 165,
+                        "card_count_official": 165,
+                    }
+                )
+            ],
+            "cards": [
+                catalog.cards[0].model_copy(
+                    update={
+                        "catalog_key": "en:set-025",
+                        "id": "set-025",
+                        "local_id": "025",
+                        "name": "Pikachu ex",
+                        "image": "https://assets.tcgdex.net/en/sv/set/025",
+                    }
+                )
+            ],
+        }
+    )
+    activate_catalogs([catalog], manifest_path=manifest_path)
+
+    def fake_scan(_payload: bytes, **_kwargs: object) -> ScanResult:
+        return _scan_result()
+
+    app = create_app(
+        cache_path=tmp_path / "legacy.json",
+        manifest_path=manifest_path,
+        scan_function=fake_scan,
+    )
+
+    with TestClient(app) as client:
+        browser = client.post(
+            "/scan",
+            files={"image": ("card.jpg", jpeg_card_bytes, "image/jpeg")},
+        )
+        api = client.post(
+            "/api/scan",
+            files={"image": ("card.jpg", jpeg_card_bytes, "image/jpeg")},
+        )
+
+    assert browser.status_code == 200
+    assert "Reliable candidate" in browser.text
+    assert "Pikachu ex" in browser.text
+    assert "Exact collector number" in browser.text
+    assert "/high.png" in browser.text
+
+    payload = api.json()
+    assert payload["matching"]["status"] == "reliable"
+    assert payload["matching"]["candidates"][0]["catalog_key"] == "en:set-025"
+    assert payload["matching"]["candidates"][0]["reference_image_url"].endswith(
+        "/high.png"
+    )

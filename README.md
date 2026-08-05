@@ -6,15 +6,19 @@ A dedicated local browser application for Pokémon card scanning and review. Thi
 
 The prototype currently supports:
 
-- Uploading one JPEG, PNG, or WebP card image up to 15 MiB.
-- EXIF-aware decoding, already-cropped recognition, border detection, perspective correction, and portrait normalization with OpenCV.
-- Targeted Tesseract OCR for title and collector-number regions.
-- English plus Japanese OCR language data on the local system.
+- Uploading one JPEG, JPEG-compatible iPhone MPO, PNG, or WebP card image up to 15 MiB.
+- EXIF-aware first-frame decoding, multi-scale outer-card detection, perspective correction, conservative rotation, and partial-card deskewing with OpenCV.
+- Targeted multilingual Tesseract OCR for title and collector-identifier regions.
+- Separate English and Japanese OCR passes with Unicode-safe name extraction, script evidence, and preserved diagnostics.
 - Language-specific TCGdex catalog snapshots with schema version 2.
 - Complete or selected-scope synchronization without assuming that IDs correspond across languages.
 - Bounded concurrent set retrieval, transient-request retries, structural validation, content-addressed snapshots, checksums, and atomic manifest activation.
 - Explicit per-language coverage reporting for known records, set-declared missing cards, incomplete sets, and missing reference images.
 - Read-only fallback to the original schema-v1 English test cache until schema-v2 catalogs are activated.
+- Manifest-aware in-memory indexes over active language catalogs.
+- Explainable ranked matching using collector ratios, local identifiers, Unicode name similarity, language evidence, and catalog completeness.
+- Up to three meaningful candidates with reliable, review-required, no-match, or catalog-unavailable outcomes.
+- TCGdex reference image URLs built from their stored base URLs using the documented `high.png` asset form.
 
 Uploaded images remain in memory for the current request and are not written to disk.
 
@@ -22,7 +26,8 @@ Explicitly excluded:
 
 - Shopify credentials, API calls, or product writes.
 - Changes to the `tcg-arena-theme` repository.
-- Ranked TCGdex matching and Correct/Incorrect review controls, which follow in the next milestone.
+- Correct/Incorrect review persistence, which follows in the next milestone.
+- Visual image-similarity scoring, which follows after metadata matching is validated with more real cards.
 
 ## Requirements
 
@@ -69,9 +74,11 @@ The original `data/cache/tcgdex-en.json` schema-v1 cache is left untouched and u
 
 “Full” synchronization means every record currently exposed by that TCGdex language catalog, not guaranteed worldwide completeness. TCGdex may declare more cards in a set than it currently supplies as card records. The app reports those gaps explicitly: available records remain searchable, while absent cards cannot be searched or automatically matched until a catalog source provides them. Missing reference images are tracked separately and do not remove otherwise usable metadata records.
 
-## Scan a card
+## Scan and match a card
 
-Use the **Scan one Pokémon card** form on the homepage. The JSON API accepts the same multipart field:
+Use the **Scan one Pokémon card** form on the homepage. Each scan runs English and Japanese OCR, then compares the preserved evidence with the active language-specific catalogs. A high score is an explainable evidence score, not a statistical probability, and every result remains review-first.
+
+The JSON API accepts the same multipart field:
 
 ```bash
 curl -F "image=@card.jpg" http://127.0.0.1:8000/api/scan
@@ -84,6 +91,16 @@ curl -F "image=@card.jpg" http://127.0.0.1:8000/api/scan
 - `POST /api/catalog/sync`
 - `POST /api/scan`
 - `POST /scan`
+
+## Matching safety
+
+- Exact collector ratios use the card local ID plus the set's official printed denominator.
+- Numeric leading zeroes are normalized for comparison but preserved for display.
+- Alphanumeric and symbolic local IDs remain searchable.
+- Language-specific IDs are never assumed to represent the same card across catalogs.
+- Missing or incomplete TCGdex records are never fabricated, and incomplete records cannot produce an automatic reliable outcome.
+- The app returns fewer than three candidates when fewer than three records reach the minimum evidence threshold.
+- Clear title and collector-number regions produce the strongest metadata matches. A deliberately cut-off card can still be suggested from its visible name, but exact-printing ambiguity remains a manual-review outcome until visual-reference matching is added.
 
 ## Development checks
 

@@ -4,6 +4,7 @@ import asyncio
 import base64
 import binascii
 import fcntl
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from email import policy
@@ -29,7 +30,18 @@ from tcg_arena_intake_app.config import (
     catalog_manifest_path,
     legacy_catalog_cache_path,
 )
-from tcg_arena_intake_app.models import CatalogManifest, ScanResult
+from tcg_arena_intake_app.models import (
+    CardMatchingResult,
+    CatalogManifest,
+    OcrAnalysis,
+    ScanResult,
+)
+from tcg_arena_intake_app.services.card_matching import match_ocr_to_catalog
+from tcg_arena_intake_app.services.catalog_index import (
+    CatalogIndex,
+    CatalogIndexStore,
+    CatalogIndexUnavailable,
+)
 from tcg_arena_intake_app.services.catalog_sync import CatalogSyncError, synchronize_catalogs
 from tcg_arena_intake_app.services.image_pipeline import ImagePipelineError, process_card_image
 from tcg_arena_intake_app.tcgdex import TCGdexError
@@ -37,6 +49,7 @@ from tcg_arena_intake_app.tcgdex import TCGdexError
 PACKAGE_DIR = Path(__file__).resolve().parent
 SyncFunction = Callable[..., Awaitable[CatalogManifest]]
 ScanFunction = Callable[..., ScanResult]
+MatchFunction = Callable[[OcrAnalysis, CatalogIndex], CardMatchingResult]
 MAX_MULTIPART_OVERHEAD = 128 * 1024
 SCAN_ARTIFACT_TTL_SECONDS = 10 * 60
 MAX_SCAN_ARTIFACTS = 24
@@ -253,14 +266,23 @@ def create_app(
     scan_function: ScanFunction = process_card_image,
     scan_concurrency_limit: int = SCAN_CONCURRENCY_LIMIT,
     scan_admission_timeout_seconds: float = SCAN_ADMISSION_TIMEOUT_SECONDS,
+    match_function: MatchFunction = match_ocr_to_catalog,
+    catalog_index_store: CatalogIndexStore | None = None,
 ) -> FastAPI:
     app = FastAPI(title=APP_NAME, version=APP_VERSION)
     resolved_legacy_path = cache_path or legacy_catalog_cache_path()
     resolved_manifest_path = manifest_path or catalog_manifest_path()
     templates = Jinja2Templates(directory=PACKAGE_DIR / "templates")
+    index_store = catalog_index_store or CatalogIndexStore(resolved_manifest_path)
+
+    async def sync_and_invalidate(**sync_kwargs: object) -> CatalogManifest:
+        manifest = await sync_function(**sync_kwargs)
+        index_store.invalidate()
+        return manifest
+
     sync_jobs = CatalogSyncJobManager(
         lock_path=resolved_manifest_path.with_suffix(resolved_manifest_path.suffix + ".lock"),
-        sync_function=sync_function,
+        sync_function=sync_and_invalidate,
     )
     scan_slots = asyncio.Semaphore(max(1, scan_concurrency_limit))
     artifacts = ScanArtifactStore()
@@ -310,14 +332,33 @@ def create_app(
             raise ScanAdmissionError(
                 "Scanner is busy. Please retry when the current scan finishes."
             ) from error
+
         try:
             upload = await _read_single_image_upload(request)
-            return await asyncio.to_thread(
+            result = await asyncio.to_thread(
                 scan_function,
                 upload.payload,
                 filename=upload.filename,
                 declared_content_type=upload.content_type,
             )
+            matching_started = time.perf_counter()
+            try:
+                index = await asyncio.to_thread(index_store.get)
+                matching = await asyncio.to_thread(match_function, result.ocr, index)
+            except CatalogIndexUnavailable as error:
+                matching = CardMatchingResult(
+                    status="catalog_unavailable",
+                    warning=str(error),
+                )
+            matching = matching.model_copy(
+                update={
+                    "processing_ms": max(
+                        0,
+                        round((time.perf_counter() - matching_started) * 1000),
+                    )
+                }
+            )
+            return result.model_copy(update={"matching": matching})
         finally:
             scan_slots.release()
 

@@ -5,7 +5,7 @@ import asyncio
 import httpx
 import pytest
 
-from tcg_arena_intake_app.tcgdex import TCGdexClient, TCGdexError
+from tcg_arena_intake_app.tcgdex import TCGdexClient, TCGdexError, card_image_url
 
 
 @pytest.mark.parametrize(
@@ -95,3 +95,17 @@ def test_does_not_retry_permanent_not_found() -> None:
     with pytest.raises(TCGdexError, match="HTTP 404"):
         asyncio.run(run())
     assert calls == 1
+
+
+def test_builds_documented_card_image_asset_urls() -> None:
+    base = "https://assets.tcgdex.net/en/me/me04/116"
+
+    assert card_image_url(base) == f"{base}/high.png"
+    assert card_image_url(base + "/", quality="low", extension="webp") == (
+        f"{base}/low.webp"
+    )
+
+    with pytest.raises(ValueError, match="quality"):
+        card_image_url(base, quality="original")
+    with pytest.raises(ValueError, match="extension"):
+        card_image_url(base, extension="gif")

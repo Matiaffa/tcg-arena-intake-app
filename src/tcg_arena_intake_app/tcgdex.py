@@ -22,6 +22,20 @@ def _encode_path_segment(value: str) -> str:
     return quote(value, safe="")
 
 
+def card_image_url(
+    base_url: str,
+    *,
+    quality: str = "high",
+    extension: str = "png",
+) -> str:
+    """Build one documented TCGdex card asset URL from its stored base URL."""
+    if quality not in {"high", "low"}:
+        raise ValueError("TCGdex image quality must be 'high' or 'low'")
+    if extension not in {"png", "webp", "jpg"}:
+        raise ValueError("TCGdex image extension must be png, webp, or jpg")
+    return f"{base_url.rstrip('/')}/{quality}.{extension}"
+
+
 class TCGdexError(RuntimeError):
     """Raised when TCGdex returns an unusable response."""
 
