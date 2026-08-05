@@ -12,3 +12,9 @@ wheels/
 # Generated application data
 data/cache/*.json
 data/cache/*.tmp
+
+# Local review decisions
+/data/reviews/*.sqlite3
+/data/reviews/*.sqlite3-wal
+/data/reviews/*.sqlite3-shm
+/data/reviews/*.sqlite3-journal

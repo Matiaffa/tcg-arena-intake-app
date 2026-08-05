@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CatalogScope = Literal["selected", "all"]
+ReviewDecision = Literal["correct", "incorrect"]
 
 
 class CardRecord(BaseModel):
@@ -324,3 +325,82 @@ class ScanResult(BaseModel):
     ocr: OcrAnalysis
     matching: CardMatchingResult | None = None
     processing_ms: int = Field(ge=0)
+    review_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+
+
+class ReviewDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: ReviewDecision
+    catalog_key: str | None = None
+
+    @model_validator(mode="after")
+    def validate_decision(self) -> ReviewDecisionRequest:
+        if self.decision == "correct" and not self.catalog_key:
+            raise ValueError("A correct decision requires a catalog key.")
+        if self.decision == "incorrect" and self.catalog_key is not None:
+            raise ValueError("An incorrect decision cannot include a catalog key.")
+        return self
+
+
+class ReviewCandidateSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rank: int = Field(ge=1)
+    catalog_key: str
+    language: str
+    card_id: str
+    local_id: str
+    name: str
+    set_id: str | None = None
+    set_name: str | None = None
+    series_id: str | None = None
+    series_name: str | None = None
+    collector_number: str | None = None
+    reference_image_url: str | None = None
+    evidence_score: float = Field(ge=0.0, le=1.0)
+    name_similarity: float = Field(ge=0.0, le=100.0)
+    identifier_matched: bool = False
+    metadata_complete: bool = True
+    signals: list[MatchSignal] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ReviewEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
+    image_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    filename: str
+    content_type: str
+    detection: CardDetection
+    ocr: OcrAnalysis
+    matching_status: Literal["reliable", "review", "no_match", "catalog_unavailable"]
+    matching_warning: str | None = None
+    catalog_fingerprint: str | None = None
+    candidates: list[ReviewCandidateSnapshot] = Field(min_length=1)
+    scan_processing_ms: int = Field(ge=0)
+    matching_processing_ms: int = Field(ge=0)
+
+
+class ReviewRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
+    review_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    reviewed_at: datetime
+    decision: ReviewDecision
+    confirmed_catalog_key: str | None = None
+    evidence: ReviewEvidence
+
+    @model_validator(mode="after")
+    def validate_confirmed_catalog_key(self) -> ReviewRecord:
+        if self.decision == "correct" and not self.confirmed_catalog_key:
+            raise ValueError("A correct review requires a confirmed catalog key.")
+        if self.decision == "incorrect" and self.confirmed_catalog_key is not None:
+            raise ValueError("An incorrect review cannot include a confirmed catalog key.")
+        if self.confirmed_catalog_key is not None and self.confirmed_catalog_key not in {
+            candidate.catalog_key for candidate in self.evidence.candidates
+        }:
+            raise ValueError("The confirmed catalog key must be one of the reviewed candidates.")
+        return self

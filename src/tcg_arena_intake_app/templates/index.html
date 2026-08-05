@@ -22,10 +22,24 @@
         <div>
           <p class="eyebrow">Card image pipeline</p>
           <h2>Scan one Pokémon card</h2>
-          <p class="muted">Upload a JPEG, PNG, or WebP image up to {{ max_upload_mib }} MiB. Processing stays in memory on this computer.</p>
+          <p class="muted">Upload a JPEG, PNG, or WebP image up to {{ max_upload_mib }} MiB. Images stay in memory; review evidence is saved locally only after your decision.</p>
         </div>
         <span class="pipeline-pill">OpenCV + OCR</span>
       </div>
+
+      {% if review_saved %}
+      <div class="success-notice" role="status">
+        <strong>Review saved.</strong>
+        <span>{{ review_saved }}</span>
+      </div>
+      {% endif %}
+
+      {% if review_error %}
+      <div class="alert" role="alert">
+        <strong>Review could not be saved.</strong>
+        <span>{{ review_error }}</span>
+      </div>
+      {% endif %}
 
       {% if error %}
       <div class="alert" role="alert">
@@ -184,10 +198,29 @@
               {% for warning in candidate.warnings %}
               <p class="candidate-warning">{{ warning }}</p>
               {% endfor %}
+              {% if scan.review_id %}
+              <form class="review-form" method="post" action="/reviews/{{ scan.review_id }}">
+                <input type="hidden" name="decision" value="correct">
+                <input type="hidden" name="catalog_key" value="{{ candidate.catalog_key }}">
+                <button class="review-button correct" type="submit">Correct — confirm this card</button>
+              </form>
+              {% endif %}
             </div>
           </article>
           {% endfor %}
         </div>
+        {% if scan.review_id %}
+        <div class="incorrect-review">
+          <div>
+            <strong>None of these candidates?</strong>
+            <span>Record the complete candidate set as incorrect without selecting a card.</span>
+          </div>
+          <form method="post" action="/reviews/{{ scan.review_id }}">
+            <input type="hidden" name="decision" value="incorrect">
+            <button class="review-button incorrect" type="submit">Incorrect — none of these candidates</button>
+          </form>
+        </div>
+        {% endif %}
         {% endif %}
       </section>
       {% endif %}
@@ -258,13 +291,13 @@
     <section class="scope-grid">
       <article class="panel compact">
         <p class="eyebrow">Current milestone</p>
-        <h2>Explainable ranked matching</h2>
-        <p>Multilingual OCR evidence, language-aware catalog indexing, and top-three candidates without forced matches.</p>
+        <h2>Local review persistence</h2>
+        <p>Correct and Incorrect decisions are stored with explainable scan evidence, without retaining uploaded images.</p>
       </article>
       <article class="panel compact">
         <p class="eyebrow">Next milestone</p>
-        <h2>Correct / Incorrect review</h2>
-        <p>Record operator decisions locally and use confirmed matches to strengthen regression coverage.</p>
+        <h2>Visual reference validation</h2>
+        <p>Use confirmed reviews to evaluate safe image-similarity signals without overriding metadata evidence.</p>
       </article>
     </section>
   </main>

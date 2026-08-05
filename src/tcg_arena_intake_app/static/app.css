@@ -129,7 +129,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 }
 .secondary-button { margin-top: 10px; }
 
-.alert, .notice {
+.alert, .notice, .success-notice {
   display: grid;
   gap: 5px;
   margin-top: 20px;
@@ -138,6 +138,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 }
 .alert { border: 1px solid rgba(255, 101, 122, 0.3); background: rgba(255, 73, 102, 0.09); color: #ffb4c0; }
 .notice { border: 1px solid rgba(255, 190, 71, 0.22); background: rgba(255, 190, 71, 0.07); color: #e9c985; }
+.success-notice { border: 1px solid rgba(67, 214, 154, 0.28); background: rgba(67, 214, 154, 0.08); color: #9aebca; }
 .notice p { margin-bottom: 0; }
 
 .result-metrics, .metrics {
@@ -398,6 +399,33 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   font-size: 0.84rem;
   line-height: 1.5;
 }
+.review-form { margin-top: 17px; }
+.review-button {
+  width: 100%;
+  border: 1px solid transparent;
+}
+.review-button.correct {
+  border-color: rgba(67, 214, 154, 0.24);
+  background: linear-gradient(135deg, #238e68, #17684d);
+}
+.incorrect-review {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-top: 18px;
+  padding: 17px;
+  border: 1px solid rgba(255, 101, 122, 0.18);
+  border-radius: 14px;
+  background: rgba(255, 73, 102, 0.045);
+}
+.incorrect-review > div { display: grid; gap: 5px; }
+.incorrect-review span { color: #aeb5c2; font-size: 0.86rem; line-height: 1.45; }
+.review-button.incorrect {
+  border-color: rgba(255, 101, 122, 0.25);
+  background: rgba(255, 73, 102, 0.12);
+  color: #ffc2cc;
+}
 
 @media (min-width: 801px) {
   .result-metrics { grid-template-columns: repeat(5, 1fr); }
@@ -408,4 +436,6 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   .candidate-card { grid-template-columns: 1fr; }
   .candidate-image { min-height: 220px; }
   .candidate-rank-row > strong { margin-left: 0; }
+  .incorrect-review { align-items: stretch; flex-direction: column; }
+  .incorrect-review form, .incorrect-review button { width: 100%; }
 }

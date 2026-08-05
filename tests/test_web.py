@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import re
 import threading
 from datetime import UTC, datetime
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from time import monotonic, sleep
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -24,6 +27,7 @@ from tcg_arena_intake_app.models import (
     ScanResult,
 )
 from tcg_arena_intake_app.services.image_pipeline import ImagePipelineError
+from tcg_arena_intake_app.services.review_store import ReviewContextStore, SQLiteReviewStore
 
 
 def _catalog(
@@ -124,6 +128,54 @@ def _scan_result(*, raw_text: str = "Pikachu ex\n025/165") -> ScanResult:
     )
 
 
+def _review_ready_app(
+    tmp_path: Path,
+    *,
+    review_context_store: ReviewContextStore | None = None,
+) -> tuple[FastAPI, Path]:
+    manifest_path = tmp_path / "catalog-manifest.json"
+    catalog = _catalog("en")
+    catalog = catalog.model_copy(
+        update={
+            "sets": [
+                catalog.sets[0].model_copy(
+                    update={
+                        "card_count_total": 165,
+                        "card_count_official": 165,
+                    }
+                )
+            ],
+            "cards": [
+                catalog.cards[0].model_copy(
+                    update={
+                        "catalog_key": "en:set-025",
+                        "id": "set-025",
+                        "local_id": "025",
+                        "name": "Pikachu ex",
+                        "image": "https://assets.tcgdex.net/en/sv/set/025",
+                    }
+                )
+            ],
+        }
+    )
+    activate_catalogs([catalog], manifest_path=manifest_path)
+
+    def fake_scan(_payload: bytes, **_kwargs: object) -> ScanResult:
+        return _scan_result()
+
+    review_path = tmp_path / "reviews" / "reviews.sqlite3"
+    return (
+        create_app(
+            cache_path=tmp_path / "legacy.json",
+            manifest_path=manifest_path,
+            scan_function=fake_scan,
+            review_path=review_path,
+            review_context_store=review_context_store,
+        ),
+        review_path,
+    )
+
+
 def test_health_and_empty_catalog_status(tmp_path: Path) -> None:
     app = create_app(
         cache_path=tmp_path / "legacy.json",
@@ -206,6 +258,7 @@ def test_browser_and_api_upload_return_scan_result(tmp_path: Path, jpeg_card_byt
     assert "data:image" not in api.text
     assert "/scan-artifacts/" in browser.text
     assert api.json()["matching"]["status"] == "catalog_unavailable"
+    assert api.json()["review_id"] is None
 
 
 def test_browser_scan_artifact_serves_preview_without_embedding_base64(
@@ -498,3 +551,158 @@ def test_browser_and_api_render_explainable_ranked_candidate(
     assert payload["matching"]["candidates"][0]["reference_image_url"].endswith(
         "/high.png"
     )
+
+
+def test_browser_review_actions_persist_confirmation_and_remove_previews(
+    tmp_path: Path,
+    jpeg_card_bytes: bytes,
+) -> None:
+    app, review_path = _review_ready_app(tmp_path)
+
+    with TestClient(app) as client:
+        page = client.post(
+            "/scan",
+            files={"image": ("card.jpg", jpeg_card_bytes, "image/jpeg")},
+        )
+        review_match = re.search(r'action="/reviews/([0-9a-f]{32})"', page.text)
+        artifact_match = re.search(r'src="(/scan-artifacts/[0-9a-f]{32})"', page.text)
+        assert review_match is not None
+        assert artifact_match is not None
+        review_id = review_match.group(1)
+        artifact_path = artifact_match.group(1)
+        assert client.get(artifact_path).status_code == 200
+
+        response = client.post(
+            f"/reviews/{review_id}",
+            data={"decision": "correct", "catalog_key": "en:set-025"},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"] == f"/?review_saved={review_id}"
+        assert client.get(artifact_path).status_code == 404
+
+        success = client.get(response.headers["location"])
+        forged_success = client.get("/?review_saved=00000000000000000000000000000000")
+
+    assert "Correct — confirm this card" in page.text
+    assert "Incorrect — none of these candidates" in page.text
+    assert "Review saved." in success.text
+    assert "confirmed catalog candidate was recorded locally" in success.text
+    assert "/scan-artifacts/" not in success.text
+    assert "Review saved." not in forged_success.text
+
+    record = SQLiteReviewStore(review_path).get(review_id)
+    assert record is not None
+    assert record.decision == "correct"
+    assert record.confirmed_catalog_key == "en:set-025"
+    assert record.evidence.image_sha256 == sha256(jpeg_card_bytes).hexdigest()
+    assert record.evidence.candidates[0].catalog_key == "en:set-025"
+
+
+def test_api_review_validation_idempotency_conflict_and_incorrect_persistence(
+    tmp_path: Path,
+    jpeg_card_bytes: bytes,
+) -> None:
+    app, review_path = _review_ready_app(tmp_path)
+    upload = {"image": ("card.jpg", jpeg_card_bytes, "image/jpeg")}
+
+    with TestClient(app) as client:
+        scan = client.post("/api/scan", files=upload)
+        review_id = scan.json()["review_id"]
+        assert review_id is not None
+
+        invalid = client.post(
+            f"/api/reviews/{review_id}",
+            json={"decision": "correct"},
+        )
+        unoffered = client.post(
+            f"/api/reviews/{review_id}",
+            json={"decision": "correct", "catalog_key": "en:not-offered"},
+        )
+        first = client.post(
+            f"/api/reviews/{review_id}",
+            json={"decision": "incorrect", "catalog_key": None},
+        )
+        replay = client.post(
+            f"/api/reviews/{review_id}",
+            json={"decision": "incorrect", "catalog_key": None},
+        )
+        conflict = client.post(
+            f"/api/reviews/{review_id}",
+            json={"decision": "correct", "catalog_key": "en:set-025"},
+        )
+        unknown = client.post(
+            "/api/reviews/00000000000000000000000000000000",
+            json={"decision": "incorrect", "catalog_key": None},
+        )
+
+    assert invalid.status_code == 400
+    assert unoffered.status_code == 400
+    assert "not offered" in unoffered.json()["detail"]
+    assert first.status_code == 201
+    assert first.json() == {
+        "review_id": review_id,
+        "decision": "incorrect",
+        "catalog_key": None,
+        "created": True,
+    }
+    assert replay.status_code == 200
+    assert replay.json()["created"] is False
+    assert conflict.status_code == 409
+    assert unknown.status_code == 410
+
+    record = SQLiteReviewStore(review_path).get(review_id)
+    assert record is not None
+    assert record.decision == "incorrect"
+    assert record.confirmed_catalog_key is None
+
+
+def test_review_context_expiry_returns_gone(
+    tmp_path: Path,
+    jpeg_card_bytes: bytes,
+) -> None:
+    app, _review_path = _review_ready_app(
+        tmp_path,
+        review_context_store=ReviewContextStore(ttl_seconds=0),
+    )
+
+    with TestClient(app) as client:
+        scan = client.post(
+            "/api/scan",
+            files={"image": ("card.jpg", jpeg_card_bytes, "image/jpeg")},
+        )
+        review_id = scan.json()["review_id"]
+        response = client.post(
+            f"/api/reviews/{review_id}",
+            json={"decision": "incorrect", "catalog_key": None},
+        )
+
+    assert response.status_code == 410
+    assert "expired or is unknown" in response.json()["detail"]
+
+
+def test_review_mutations_require_local_client(
+    tmp_path: Path,
+    jpeg_card_bytes: bytes,
+) -> None:
+    app, _review_path = _review_ready_app(tmp_path)
+
+    with TestClient(app, client=("203.0.113.1", 12345)) as client:
+        scan = client.post(
+            "/api/scan",
+            files={"image": ("card.jpg", jpeg_card_bytes, "image/jpeg")},
+        )
+        review_id = scan.json()["review_id"]
+        api = client.post(
+            f"/api/reviews/{review_id}",
+            json={"decision": "incorrect", "catalog_key": None},
+        )
+        browser = client.post(
+            f"/reviews/{review_id}",
+            data={"decision": "incorrect"},
+        )
+
+    assert api.status_code == 403
+    assert api.json()["detail"] == "Review decisions are only available from the local app."
+    assert browser.status_code == 403
+    assert "only available from the local app" in browser.text

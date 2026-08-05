@@ -73,3 +73,10 @@ def legacy_catalog_cache_path() -> Path:
 def catalog_cache_path() -> Path:
     """Compatibility alias for callers that still need the schema-v1 path."""
     return legacy_catalog_cache_path()
+
+
+def review_database_path() -> Path:
+    override = os.environ.get("TCG_ARENA_REVIEW_DATABASE_PATH")
+    if override:
+        return Path(override).expanduser().resolve()
+    return data_dir() / "reviews" / "reviews.sqlite3"

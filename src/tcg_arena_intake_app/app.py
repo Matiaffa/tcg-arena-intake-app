@@ -9,6 +9,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from email import policy
 from email.parser import BytesParser
+from hashlib import sha256
+from json import JSONDecodeError
 from pathlib import Path
 from time import monotonic
 from uuid import uuid4
@@ -17,6 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import ValidationError
 
 from tcg_arena_intake_app.cache import CatalogCacheError, catalog_status
 from tcg_arena_intake_app.config import (
@@ -29,11 +32,14 @@ from tcg_arena_intake_app.config import (
     SCAN_CONCURRENCY_LIMIT,
     catalog_manifest_path,
     legacy_catalog_cache_path,
+    review_database_path,
 )
 from tcg_arena_intake_app.models import (
     CardMatchingResult,
     CatalogManifest,
     OcrAnalysis,
+    ReviewDecisionRequest,
+    ReviewRecord,
     ScanResult,
 )
 from tcg_arena_intake_app.services.card_matching import match_ocr_to_catalog
@@ -44,6 +50,15 @@ from tcg_arena_intake_app.services.catalog_index import (
 )
 from tcg_arena_intake_app.services.catalog_sync import CatalogSyncError, synchronize_catalogs
 from tcg_arena_intake_app.services.image_pipeline import ImagePipelineError, process_card_image
+from tcg_arena_intake_app.services.review_store import (
+    ReviewConflictError,
+    ReviewContextStore,
+    ReviewPersistenceResult,
+    ReviewStoreError,
+    SQLiteReviewStore,
+    build_review_evidence,
+    decisions_match,
+)
 from tcg_arena_intake_app.tcgdex import TCGdexError
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -54,6 +69,10 @@ MAX_MULTIPART_OVERHEAD = 128 * 1024
 SCAN_ARTIFACT_TTL_SECONDS = 10 * 60
 MAX_SCAN_ARTIFACTS = 24
 LOCAL_CLIENT_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+REVIEW_SUCCESS_MESSAGES = {
+    "correct": "The confirmed catalog candidate was recorded locally.",
+    "incorrect": "The rejected candidate set was recorded locally.",
+}
 
 
 class UploadValidationError(ValueError):
@@ -64,6 +83,12 @@ class UploadValidationError(ValueError):
 
 class ScanAdmissionError(RuntimeError):
     def __init__(self, message: str, *, status_code: int = 503) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class ReviewRequestError(RuntimeError):
+    def __init__(self, message: str, *, status_code: int) -> None:
         super().__init__(message)
         self.status_code = status_code
 
@@ -126,6 +151,10 @@ class ScanArtifactStore:
         self.cleanup()
         return self._items.get(artifact_id)
 
+    def delete_many(self, artifact_ids: tuple[str, ...]) -> None:
+        for artifact_id in artifact_ids:
+            self._items.pop(artifact_id, None)
+
 
 @dataclass(frozen=True)
 class CatalogSyncJobState:
@@ -183,6 +212,33 @@ class CatalogSyncJobManager:
 
 def _is_local_request(request: Request) -> bool:
     return request.client is None or request.client.host in LOCAL_CLIENT_HOSTS
+
+
+def _validate_review_decision(payload: object) -> ReviewDecisionRequest:
+    try:
+        return ReviewDecisionRequest.model_validate(payload)
+    except ValidationError as error:
+        raise ReviewRequestError(
+            "Submit a valid Correct or Incorrect review decision.", status_code=400
+        ) from error
+
+
+async def _read_review_json(request: Request) -> ReviewDecisionRequest:
+    try:
+        payload = await request.json()
+    except (JSONDecodeError, UnicodeDecodeError) as error:
+        raise ReviewRequestError("Submit a valid JSON review decision.", status_code=400) from error
+    return _validate_review_decision(payload)
+
+
+async def _read_review_form(request: Request) -> ReviewDecisionRequest:
+    form = await request.form()
+    return _validate_review_decision(
+        {
+            "decision": form.get("decision"),
+            "catalog_key": form.get("catalog_key"),
+        }
+    )
 
 
 async def _read_request_body(request: Request) -> bytes:
@@ -268,10 +324,14 @@ def create_app(
     scan_admission_timeout_seconds: float = SCAN_ADMISSION_TIMEOUT_SECONDS,
     match_function: MatchFunction = match_ocr_to_catalog,
     catalog_index_store: CatalogIndexStore | None = None,
+    review_path: Path | None = None,
+    review_context_store: ReviewContextStore | None = None,
+    review_store: SQLiteReviewStore | None = None,
 ) -> FastAPI:
     app = FastAPI(title=APP_NAME, version=APP_VERSION)
     resolved_legacy_path = cache_path or legacy_catalog_cache_path()
     resolved_manifest_path = manifest_path or catalog_manifest_path()
+    resolved_review_path = review_path or review_database_path()
     templates = Jinja2Templates(directory=PACKAGE_DIR / "templates")
     index_store = catalog_index_store or CatalogIndexStore(resolved_manifest_path)
 
@@ -286,6 +346,8 @@ def create_app(
     )
     scan_slots = asyncio.Semaphore(max(1, scan_concurrency_limit))
     artifacts = ScanArtifactStore()
+    review_contexts = review_context_store or ReviewContextStore()
+    reviews = review_store or SQLiteReviewStore(resolved_review_path)
 
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
 
@@ -302,6 +364,8 @@ def create_app(
         scan: ScanResult | None = None,
         error: str | None = None,
         catalog_error: str | None = None,
+        review_saved: str | None = None,
+        review_error: str | None = None,
         status_code: int = 200,
     ) -> Response:
         return templates.TemplateResponse(
@@ -317,6 +381,8 @@ def create_app(
                 "scan": scan,
                 "error": error,
                 "catalog_error": catalog_error,
+                "review_saved": review_saved,
+                "review_error": review_error,
                 "max_upload_mib": MAX_UPLOAD_BYTES // (1024 * 1024),
             },
             status_code=status_code,
@@ -358,21 +424,37 @@ def create_app(
                     )
                 }
             )
-            return result.model_copy(update={"matching": matching})
+            result = result.model_copy(update={"matching": matching})
+            if matching.candidates:
+                evidence = build_review_evidence(
+                    result=result,
+                    image_sha256=sha256(upload.payload).hexdigest(),
+                )
+                result = result.model_copy(update={"review_id": review_contexts.put(evidence)})
+            return result
         finally:
             scan_slots.release()
 
     def attach_browser_artifacts(result: ScanResult) -> ScanResult:
         data = result.model_dump()
-        for key in ("original", "corrected"):
-            preview = data[key]
-            data_url = preview.pop("data_url")
-            if not data_url:
-                raise UploadValidationError(
-                    "The scan preview could not be prepared.", status_code=500
-                )
-            artifact_id = artifacts.put_data_url(data_url, mime_type=preview["mime_type"])
-            preview["artifact_url"] = f"/scan-artifacts/{artifact_id}"
+        artifact_ids: list[str] = []
+        try:
+            for key in ("original", "corrected"):
+                preview = data[key]
+                data_url = preview.pop("data_url")
+                if not data_url:
+                    raise UploadValidationError(
+                        "The scan preview could not be prepared.", status_code=500
+                    )
+                artifact_id = artifacts.put_data_url(data_url, mime_type=preview["mime_type"])
+                artifact_ids.append(artifact_id)
+                preview["artifact_url"] = f"/scan-artifacts/{artifact_id}"
+        except UploadValidationError:
+            artifacts.delete_many(tuple(artifact_ids))
+            raise
+
+        if result.review_id:
+            review_contexts.attach_artifacts(result.review_id, tuple(artifact_ids))
         return ScanResult.model_validate(data)
 
     def scan_metadata(result: ScanResult) -> dict[str, object]:
@@ -380,9 +462,74 @@ def create_app(
             mode="json", exclude={"original": {"data_url"}, "corrected": {"data_url"}}
         )
 
+    def discard_review_context(review_id: str) -> None:
+        artifacts.delete_many(review_contexts.complete(review_id))
+
+    async def persist_review(
+        review_id: str,
+        decision: ReviewDecisionRequest,
+    ) -> ReviewPersistenceResult:
+        try:
+            existing = await asyncio.to_thread(reviews.get, review_id)
+        except ReviewStoreError as error:
+            raise ReviewRequestError(str(error), status_code=500) from error
+
+        if existing is not None:
+            if not decisions_match(existing, decision):
+                raise ReviewRequestError(
+                    "This review already has a different saved decision.", status_code=409
+                )
+            discard_review_context(review_id)
+            return ReviewPersistenceResult(record=existing, created=False)
+
+        context = review_contexts.get(review_id)
+        if context is None:
+            raise ReviewRequestError(
+                "This review has expired or is unknown. Scan the card again.", status_code=410
+            )
+        if (
+            decision.decision == "correct"
+            and decision.catalog_key not in context.offered_catalog_keys
+        ):
+            raise ReviewRequestError(
+                "The selected catalog candidate was not offered for this review.",
+                status_code=400,
+            )
+
+        try:
+            result = await asyncio.to_thread(
+                reviews.persist,
+                context=context,
+                decision=decision,
+            )
+        except ReviewConflictError as error:
+            raise ReviewRequestError(str(error), status_code=409) from error
+        except ReviewStoreError as error:
+            raise ReviewRequestError(str(error), status_code=500) from error
+
+        discard_review_context(review_id)
+        return result
+
     @app.get("/", response_class=HTMLResponse)
     async def home(request: Request) -> Response:
-        return render_home(request)
+        review_saved: str | None = None
+        saved_review_id = request.query_params.get("review_saved", "")
+        if (
+            len(saved_review_id) == 32
+            and saved_review_id.isascii()
+            and all(character in "0123456789abcdef" for character in saved_review_id)
+        ):
+            try:
+                saved_record = await asyncio.to_thread(reviews.get, saved_review_id)
+            except ReviewStoreError as error:
+                return render_home(
+                    request,
+                    review_error=str(error),
+                    status_code=500,
+                )
+            if saved_record is not None:
+                review_saved = REVIEW_SUCCESS_MESSAGES[saved_record.decision]
+        return render_home(request, review_saved=review_saved)
 
     @app.post("/scan", response_class=HTMLResponse)
     async def scan_from_browser(request: Request) -> Response:
@@ -395,6 +542,28 @@ def create_app(
                 status_code=error.status_code,
             )
         return render_home(request, scan=result)
+
+    @app.post("/reviews/{review_id}", response_class=HTMLResponse)
+    async def review_from_browser(review_id: str, request: Request) -> Response:
+        if not _is_local_request(request):
+            return render_home(
+                request,
+                review_error="Review decisions are only available from the local app.",
+                status_code=403,
+            )
+        try:
+            decision = await _read_review_form(request)
+            await persist_review(review_id, decision)
+        except ReviewRequestError as error:
+            return render_home(
+                request,
+                review_error=str(error),
+                status_code=error.status_code,
+            )
+        return RedirectResponse(
+            url=f"/?review_saved={review_id}",
+            status_code=303,
+        )
 
     @app.get("/scan-artifacts/{artifact_id}")
     async def scan_artifact(artifact_id: str) -> Response:
@@ -450,6 +619,30 @@ def create_app(
         except (UploadValidationError, ImagePipelineError, ScanAdmissionError) as error:
             return JSONResponse({"detail": str(error)}, status_code=error.status_code)
         return JSONResponse(scan_metadata(result))
+
+    @app.post("/api/reviews/{review_id}")
+    async def review_from_api(review_id: str, request: Request) -> JSONResponse:
+        if not _is_local_request(request):
+            return JSONResponse(
+                {"detail": "Review decisions are only available from the local app."},
+                status_code=403,
+            )
+        try:
+            decision = await _read_review_json(request)
+            result = await persist_review(review_id, decision)
+        except ReviewRequestError as error:
+            return JSONResponse({"detail": str(error)}, status_code=error.status_code)
+
+        record: ReviewRecord = result.record
+        return JSONResponse(
+            {
+                "review_id": record.review_id,
+                "decision": record.decision,
+                "catalog_key": record.confirmed_catalog_key,
+                "created": result.created,
+            },
+            status_code=201 if result.created else 200,
+        )
 
     return app
 

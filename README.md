@@ -2,7 +2,7 @@
 
 A dedicated local browser application for Pokémon card scanning and review. This repository is intentionally separate from `tcg-arena-theme`.
 
-## Current read-only scope
+## Current scope
 
 The prototype currently supports:
 
@@ -19,15 +19,18 @@ The prototype currently supports:
 - Explainable ranked matching using collector ratios, local identifiers, Unicode name similarity, language evidence, and catalog completeness.
 - Up to three meaningful candidates with reliable, review-required, no-match, or catalog-unavailable outcomes.
 - TCGdex reference image URLs built from their stored base URLs using the documented `high.png` asset form.
+- Browser and JSON Correct/Incorrect review actions for every candidate-bearing scan.
+- Append-only SQLite review records containing the decision, confirmed catalog key when applicable, image SHA-256, multilingual OCR evidence, detection evidence, catalog fingerprint, candidate snapshots, scoring signals, warnings, and processing timings.
+- Idempotent review submission: an identical replay returns the original decision, while a conflicting replay is rejected.
 
-Uploaded images remain in memory for the current request and are not written to disk.
+Uploaded images remain in a bounded in-memory preview cache and are never written to the review database. After a decision is saved, its pending review context and associated previews are removed immediately. The database stores only the uploaded image's SHA-256 alongside explainable scan evidence.
 
 Explicitly excluded:
 
 - Shopify credentials, API calls, or product writes.
 - Changes to the `tcg-arena-theme` repository.
-- Correct/Incorrect review persistence, which follows in the next milestone.
-- Visual image-similarity scoring, which follows after metadata matching is validated with more real cards.
+- Visual image-similarity scoring, which follows after the persisted review workflow is validated with more real cards.
+- Automatic model training or score-weight changes based on review decisions.
 
 ## Requirements
 
@@ -84,13 +87,47 @@ The JSON API accepts the same multipart field:
 curl -F "image=@card.jpg" http://127.0.0.1:8000/api/scan
 ```
 
+Candidate-bearing scan responses include a ten-minute `review_id`. Confirm one of the exact candidates returned by the scan:
+
+```bash
+curl \
+  -H "Content-Type: application/json" \
+  -d '{"decision":"correct","catalog_key":"en:set-025"}' \
+  http://127.0.0.1:8000/api/reviews/<review_id>
+```
+
+Or reject the complete candidate set:
+
+```bash
+curl \
+  -H "Content-Type: application/json" \
+  -d '{"decision":"incorrect","catalog_key":null}' \
+  http://127.0.0.1:8000/api/reviews/<review_id>
+```
+
+Review mutations are accepted only from the local client. A new decision returns HTTP `201`; an identical replay returns `200`; invalid or unoffered selections return `400`; conflicting replays return `409`; and expired or unknown review IDs return `410`.
+
+## Local review storage
+
+The default database path is:
+
+```text
+data/reviews/reviews.sqlite3
+```
+
+Set `TCG_ARENA_REVIEW_DATABASE_PATH` to use another local path. SQLite WAL, shared-memory, journal, and database files under `data/reviews/` are ignored by Git. Writes use transactions, WAL mode, full synchronization, and a busy timeout. Each `review_id` is an immutable primary key.
+
+Review rows contain no uploaded image bytes, embedded data URLs, or temporary `/scan-artifacts/` URLs. TCGdex reference-image URLs remain part of candidate evidence because they identify what the operator reviewed.
+
 ## Local endpoints
 
 - `GET /api/health`
 - `GET /api/catalog/status`
 - `POST /api/catalog/sync`
 - `POST /api/scan`
+- `POST /api/reviews/{review_id}`
 - `POST /scan`
+- `POST /reviews/{review_id}`
 
 ## Matching safety
 
@@ -105,6 +142,7 @@ curl -F "image=@card.jpg" http://127.0.0.1:8000/api/scan
 ## Development checks
 
 ```bash
+uv lock --check
 uv run ruff check .
 uv run pytest
 ```
