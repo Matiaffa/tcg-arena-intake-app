@@ -2,27 +2,34 @@
 
 A dedicated, local, browser-based prototype for Pokémon card scanning and intake. This repository is intentionally separate from `tcg-arena-theme`.
 
-## Approved prototype scope
+## Current read-only scope
 
-The first milestone is read-only and local:
+The local prototype now supports:
 
-- Synchronize and cache English Pokémon card data from TCGdex.
-- Initially include the `Mega Evolution` and `Scarlet & Violet` series.
-- Expose local health and catalog-status endpoints.
-- Provide a local browser page for cache status and manual synchronization.
-- Prepare the codebase for later image upload, OpenCV correction, OCR, matching, and Correct/Incorrect review.
+- Synchronizing and caching English Pokémon card data from TCGdex.
+- Mega Evolution and Scarlet & Violet catalog data.
+- Uploading one JPEG, PNG, or WebP card image up to 15 MiB.
+- EXIF-aware decoding for phone photos.
+- Recognition of already-cropped card images without unnecessary warping.
+- OpenCV four-corner and rounded-border detection, perspective correction, and portrait normalization.
+- Targeted Tesseract OCR for the title strip and lower-left collector-number region.
+- Upright versus 180-degree orientation comparison when the first pass is inconclusive.
+- Card-name hints, collector-number extraction, OCR-garbage rejection, and raw diagnostics.
+- Side-by-side original and corrected image previews.
 
-Explicitly excluded from this milestone:
+Images are processed in memory for the current request and are not written to disk.
+
+Explicitly excluded:
 
 - Shopify credentials or configuration.
 - Shopify API calls or product writes.
 - Changes to the `tcg-arena-theme` repository.
-- Card image upload, OCR, matching, or review controls.
+- Ranked TCGdex matching and Correct/Incorrect review controls, which are planned next.
 
 ## Requirements
 
 - Python 3.13, managed by `uv`.
-- Tesseract available on the local system.
+- Tesseract with English language data installed locally.
 
 ## Setup
 
@@ -37,6 +44,16 @@ uv run tcg-arena-intake-app serve
 ```
 
 Open `http://127.0.0.1:8000`. The default bind address is loopback-only.
+
+## Scan a card
+
+Use the **Scan one Pokémon card** form on the homepage. Accepted formats are JPEG, PNG, and WebP, with a 15 MiB upload limit.
+
+The JSON API accepts the same multipart field:
+
+```bash
+curl -F "image=@card.jpg" http://127.0.0.1:8000/api/scan
+```
 
 ## Synchronize TCGdex
 
@@ -59,6 +76,8 @@ The generated cache is intentionally ignored by Git.
 - `GET /api/health`
 - `GET /api/catalog/status`
 - `POST /api/catalog/sync`
+- `POST /api/scan`
+- `POST /scan`
 
 ## Development checks
 

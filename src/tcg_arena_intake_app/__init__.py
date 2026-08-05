@@ -1,3 +1,8 @@
 """TCG Arena card intake prototype."""
 
-__version__ = "0.1.0"
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    __version__ = version("tcg-arena-intake-app")
+except PackageNotFoundError:  # pragma: no cover - editable installs provide metadata
+    __version__ = "0.0.0+local"

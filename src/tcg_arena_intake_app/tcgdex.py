@@ -4,7 +4,7 @@ from typing import Any
 
 import httpx
 
-from tcg_arena_intake_app.config import API_LANGUAGE, TCGDEX_BASE_URL
+from tcg_arena_intake_app.config import API_LANGUAGE, APP_VERSION, TCGDEX_BASE_URL
 
 
 class TCGdexError(RuntimeError):
@@ -23,7 +23,10 @@ class TCGdexClient:
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(timeout_seconds),
             follow_redirects=True,
-            headers={"Accept": "application/json", "User-Agent": "tcg-arena-intake-app/0.1.0"},
+            headers={
+                "Accept": "application/json",
+                "User-Agent": f"tcg-arena-intake-app/{APP_VERSION}",
+            },
         )
 
     async def __aenter__(self) -> TCGdexClient:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -61,3 +62,45 @@ class CatalogStatus(BaseModel):
     series_count: int = 0
     set_count: int = 0
     card_count: int = 0
+
+
+class ImagePreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mime_type: str
+    data_url: str
+    width: int
+    height: int
+
+
+class CardDetection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    detected: bool
+    confidence: float = Field(ge=0.0, le=1.0)
+    rotation_degrees: int
+    method: Literal["perspective", "min_area_rect", "already_cropped", "fallback"]
+    warning: str | None = None
+
+
+class OcrAnalysis(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    orientation_degrees: int
+    confidence: float = Field(ge=0.0, le=1.0)
+    card_name_hint: str | None = None
+    collector_numbers: list[str] = Field(default_factory=list)
+    raw_text: str = ""
+    warning: str | None = None
+
+
+class ScanResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str
+    content_type: str
+    original: ImagePreview
+    corrected: ImagePreview
+    detection: CardDetection
+    ocr: OcrAnalysis
+    processing_ms: int = Field(ge=0)

@@ -12,12 +12,106 @@
       <div>
         <p class="eyebrow">Local prototype · v{{ app_version }}</p>
         <h1>{{ app_name }}</h1>
-        <p class="lede">Read-only catalog foundation for Pokémon card scanning and review.</p>
+        <p class="lede">Local Pokémon card correction and OCR, built for a review-first intake workflow.</p>
       </div>
       <span class="badge">Shopify disabled</span>
     </header>
 
-    <section class="panel">
+    <section class="panel scan-panel">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">Card image pipeline</p>
+          <h2>Scan one Pokémon card</h2>
+          <p class="muted">Upload a JPEG, PNG, or WebP image up to {{ max_upload_mib }} MiB. Processing stays in memory on this computer.</p>
+        </div>
+        <span class="pipeline-pill">OpenCV + OCR</span>
+      </div>
+
+      {% if error %}
+      <div class="alert" role="alert">
+        <strong>Scan could not be completed.</strong>
+        <span>{{ error }}</span>
+      </div>
+      {% endif %}
+
+      <form class="upload-form" method="post" action="/scan" enctype="multipart/form-data">
+        <label class="file-field" for="card-image">
+          <span class="file-icon" aria-hidden="true">↑</span>
+          <span><strong>Choose a card image</strong><small>JPEG, PNG or WebP · one card per image</small></span>
+          <input id="card-image" name="image" type="file" accept="image/jpeg,image/png,image/webp" required>
+        </label>
+        <button type="submit">Detect and read card</button>
+      </form>
+    </section>
+
+    {% if scan %}
+    <section class="panel result-panel">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">Scan result</p>
+          <h2>{{ scan.filename }}</h2>
+        </div>
+        <span class="status-badge {% if scan.detection.detected %}success{% else %}warning{% endif %}">
+          {% if scan.detection.method == "already_cropped" %}
+          Already cropped
+          {% elif scan.detection.method == "min_area_rect" %}
+          Rounded border detected
+          {% elif scan.detection.method == "perspective" %}
+          Card detected
+          {% else %}
+          Full-image fallback
+          {% endif %}
+        </span>
+      </div>
+
+      <dl class="result-metrics">
+        <div><dt>Detection</dt><dd>{{ "%.0f"|format(scan.detection.confidence * 100) }}%</dd></div>
+        <div><dt>OCR signal</dt><dd>{{ "%.0f"|format(scan.ocr.confidence * 100) }}%</dd></div>
+        <div><dt>Orientation</dt><dd>{{ scan.detection.rotation_degrees }}°</dd></div>
+        <div><dt>Processing</dt><dd>{{ scan.processing_ms }} ms</dd></div>
+      </dl>
+
+      {% if scan.detection.warning or scan.ocr.warning %}
+      <div class="notice">
+        {% if scan.detection.warning %}<p>{{ scan.detection.warning }}</p>{% endif %}
+        {% if scan.ocr.warning %}<p>{{ scan.ocr.warning }}</p>{% endif %}
+      </div>
+      {% endif %}
+
+      <div class="image-compare">
+        <figure>
+          <figcaption>Uploaded image</figcaption>
+          <div class="image-stage"><img src="{{ scan.original.data_url }}" alt="Uploaded Pokémon card image"></div>
+          <small>{{ scan.original.width }} × {{ scan.original.height }}</small>
+        </figure>
+        <figure>
+          <figcaption>Corrected card</figcaption>
+          <div class="image-stage corrected"><img src="{{ scan.corrected.data_url }}" alt="Perspective-corrected Pokémon card"></div>
+          <small>{{ scan.corrected.width }} × {{ scan.corrected.height }}</small>
+        </figure>
+      </div>
+
+      <div class="ocr-grid">
+        <article class="ocr-summary">
+          <p class="eyebrow">Useful identifiers</p>
+          <h3>{{ scan.ocr.card_name_hint or "No reliable name detected" }}</h3>
+          <div class="number-list">
+            {% for number in scan.ocr.collector_numbers %}
+            <span>{{ number }}</span>
+            {% else %}
+            <span class="empty-chip">No collector number detected</span>
+            {% endfor %}
+          </div>
+        </article>
+        <details class="raw-ocr">
+          <summary>View raw OCR text</summary>
+          <pre>{{ scan.ocr.raw_text or "No OCR text returned." }}</pre>
+        </details>
+      </div>
+    </section>
+    {% endif %}
+
+    <section class="panel catalog-panel">
       <div class="panel-heading">
         <div>
           <p class="eyebrow">TCGdex cache</p>
@@ -38,20 +132,20 @@
       {% endif %}
 
       <form method="post" action="/catalog/sync">
-        <button type="submit">Synchronize TCGdex</button>
+        <button class="secondary-button" type="submit">Synchronize TCGdex</button>
       </form>
     </section>
 
     <section class="scope-grid">
       <article class="panel compact">
         <p class="eyebrow">Current milestone</p>
-        <h2>Read-only foundation</h2>
-        <p>Local browser UI, health checks, supported-series selection, normalized catalog, and atomic caching.</p>
+        <h2>Image correction and OCR</h2>
+        <p>In-memory upload, border detection, perspective correction, orientation analysis, and OCR identifiers.</p>
       </article>
       <article class="panel compact">
         <p class="eyebrow">Next milestone</p>
-        <h2>Card image pipeline</h2>
-        <p>Upload, OpenCV detection and correction, OCR identifiers, ranked matches, and Correct/Incorrect review.</p>
+        <h2>Ranked card matching</h2>
+        <p>Compare OCR identifiers with the local TCGdex catalog and return the top three likely card matches.</p>
       </article>
     </section>
   </main>

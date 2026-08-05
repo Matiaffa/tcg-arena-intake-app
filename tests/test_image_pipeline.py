@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+from io import BytesIO
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from tcg_arena_intake_app.services.image_pipeline import (
+    CARD_ASPECT_RATIO,
+    _decode_image,
+    detect_and_correct_card,
+)
+
+
+def _skewed_card() -> np.ndarray:
+    card = np.full((616, 440, 3), 238, dtype=np.uint8)
+    cv2.rectangle(card, (7, 7), (432, 608), (15, 15, 15), 14)
+    cv2.rectangle(card, (32, 92), (408, 420), (90, 155, 210), -1)
+    canvas = np.full((820, 900, 3), 28, dtype=np.uint8)
+    source = np.array([[0, 0], [439, 0], [439, 615], [0, 615]], dtype=np.float32)
+    destination = np.array([[210, 80], [680, 145], [735, 730], [135, 690]], dtype=np.float32)
+    transform = cv2.getPerspectiveTransform(source, destination)
+    warped = cv2.warpPerspective(card, transform, (canvas.shape[1], canvas.shape[0]))
+    mask = cv2.warpPerspective(np.full(card.shape[:2], 255, dtype=np.uint8), transform, (900, 820))
+    canvas[mask > 0] = warped[mask > 0]
+    return canvas
+
+
+def test_detects_and_corrects_skewed_card() -> None:
+    result = detect_and_correct_card(_skewed_card())
+
+    assert result.detected is True
+    assert result.method in {"perspective", "min_area_rect"}
+    assert result.confidence >= 0.45
+    assert result.image.shape[0] > result.image.shape[1]
+    ratio = result.image.shape[1] / result.image.shape[0]
+    assert abs(ratio - CARD_ASPECT_RATIO) < 0.12
+
+
+def test_recognizes_full_frame_rounded_card_as_already_cropped() -> None:
+    image = np.full((880, 630, 3), 238, dtype=np.uint8)
+    cv2.rectangle(image, (10, 10), (619, 869), (18, 18, 18), 20)
+    cv2.rectangle(image, (40, 110), (590, 720), (80, 160, 220), -1)
+    cv2.putText(
+        image,
+        "Mega Greninja ex",
+        (55, 80),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        1.15,
+        (10, 10, 10),
+        3,
+    )
+
+    result = detect_and_correct_card(image)
+
+    assert result.detected is True
+    assert result.method == "already_cropped"
+    assert result.confidence >= 0.80
+    assert result.image.shape == image.shape
+    assert result.warning is None
+
+
+def test_uses_min_area_rectangle_for_rounded_perspective_card() -> None:
+    card_height, card_width = 616, 440
+    card = np.full((card_height, card_width, 3), 238, dtype=np.uint8)
+    mask = np.zeros((card_height, card_width), dtype=np.uint8)
+    radius = 38
+
+    cv2.rectangle(mask, (radius, 0), (card_width - radius - 1, card_height - 1), 255, -1)
+    cv2.rectangle(mask, (0, radius), (card_width - 1, card_height - radius - 1), 255, -1)
+    for center in (
+        (radius, radius),
+        (card_width - radius - 1, radius),
+        (radius, card_height - radius - 1),
+        (card_width - radius - 1, card_height - radius - 1),
+    ):
+        cv2.circle(mask, center, radius, 255, -1)
+
+    cv2.rectangle(card, (30, 80), (410, 500), (80, 160, 220), -1)
+    canvas = np.full((820, 900, 3), 28, dtype=np.uint8)
+    source = np.array(
+        [
+            [0, 0],
+            [card_width - 1, 0],
+            [card_width - 1, card_height - 1],
+            [0, card_height - 1],
+        ],
+        dtype=np.float32,
+    )
+    destination = np.array(
+        [[210, 80], [680, 145], [735, 730], [135, 690]],
+        dtype=np.float32,
+    )
+    transform = cv2.getPerspectiveTransform(source, destination)
+    warped_card = cv2.warpPerspective(card, transform, (900, 820))
+    warped_mask = cv2.warpPerspective(mask, transform, (900, 820))
+    canvas[warped_mask > 0] = warped_card[warped_mask > 0]
+
+    result = detect_and_correct_card(canvas)
+
+    assert result.detected is True
+    assert result.method == "min_area_rect"
+    assert result.confidence >= 0.45
+    assert result.image.shape[0] > result.image.shape[1]
+
+
+def test_fallback_is_safe_when_no_border_is_detected() -> None:
+    image = np.full((500, 350, 3), 127, dtype=np.uint8)
+    result = detect_and_correct_card(image)
+
+    assert result.detected is False
+    assert result.method == "fallback"
+    assert result.confidence == 0.0
+    assert result.image.shape == image.shape
+    assert result.warning is not None
+
+
+def test_fallback_normalizes_landscape_to_portrait() -> None:
+    image = np.full((260, 460, 3), 127, dtype=np.uint8)
+    result = detect_and_correct_card(image)
+
+    assert result.detected is False
+    assert result.rotation_degrees == 90
+    assert result.image.shape[:2] == (460, 260)
+
+
+def test_decode_respects_exif_orientation() -> None:
+    image = Image.new("RGB", (320, 180), "white")
+    exif = image.getexif()
+    exif[274] = 6
+    payload = BytesIO()
+    image.save(payload, format="JPEG", exif=exif)
+
+    decoded, content_type = _decode_image(payload.getvalue())
+
+    assert content_type == "image/jpeg"
+    assert decoded.shape[:2] == (320, 180)
