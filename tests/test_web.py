@@ -8,6 +8,7 @@ from io import BytesIO
 from pathlib import Path
 from time import monotonic, sleep
 
+import numpy as np
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -17,17 +18,23 @@ from tcg_arena_intake_app.cache import activate_catalogs
 from tcg_arena_intake_app.config import MAX_UPLOAD_BYTES
 from tcg_arena_intake_app.models import (
     CardDetection,
+    CardMatchingResult,
     CatalogCache,
     CatalogManifest,
     CatalogValidationSummary,
     ImagePreview,
+    MatchSignal,
     OcrAnalysis,
     OcrLanguagePass,
     OcrScriptEvidence,
     ScanResult,
 )
-from tcg_arena_intake_app.services.image_pipeline import ImagePipelineError
+from tcg_arena_intake_app.services.image_pipeline import ImagePipelineError, ProcessedScan
 from tcg_arena_intake_app.services.review_store import ReviewContextStore, SQLiteReviewStore
+from tcg_arena_intake_app.services.visual_matching import (
+    VisualReferenceError,
+    VisualReferenceMatcher,
+)
 
 
 def _catalog(
@@ -706,3 +713,215 @@ def test_review_mutations_require_local_client(
     assert api.json()["detail"] == "Review decisions are only available from the local app."
     assert browser.status_code == 403
     assert "only available from the local app" in browser.text
+
+
+def test_processed_scan_runs_visual_enrichment_and_keeps_pixels_private(
+    tmp_path: Path,
+    jpeg_card_bytes: bytes,
+) -> None:
+    manifest_path = tmp_path / "catalog-manifest.json"
+    catalog = _catalog("en")
+    catalog = catalog.model_copy(
+        update={
+            "sets": [
+                catalog.sets[0].model_copy(
+                    update={"card_count_total": 165, "card_count_official": 165}
+                )
+            ],
+            "cards": [
+                catalog.cards[0].model_copy(
+                    update={
+                        "catalog_key": "en:set-025",
+                        "id": "set-025",
+                        "local_id": "025",
+                        "name": "Pikachu ex",
+                        "image": "https://assets.tcgdex.net/en/sv/set/025",
+                    }
+                )
+            ],
+        }
+    )
+    activate_catalogs([catalog], manifest_path=manifest_path)
+    corrected_pixels = np.full((620, 440, 3), 127, dtype=np.uint8)
+    captured: dict[str, object] = {}
+
+    def fake_scan(_payload: bytes, **_kwargs: object) -> ProcessedScan:
+        return ProcessedScan(
+            result=_scan_result(),
+            corrected_image=corrected_pixels,
+        )
+
+    def fake_visual_match(
+        image: np.ndarray,
+        detection: CardDetection,
+        matching: CardMatchingResult,
+    ) -> CardMatchingResult:
+        captured["same_pixels"] = image is corrected_pixels
+        captured["detection"] = detection
+        sleep(0.02)
+        candidate = matching.candidates[0]
+        candidate = candidate.model_copy(
+            update={
+                "signals": [
+                    *candidate.signals,
+                    MatchSignal(
+                        code="visual_reference_similarity",
+                        label="Visual reference similarity 91%",
+                        contribution=0.06,
+                    ),
+                ],
+                "evidence_score": min(candidate.evidence_score + 0.06, 1.0),
+            }
+        )
+        return matching.model_copy(update={"candidates": [candidate]})
+
+    review_path = tmp_path / "reviews.sqlite3"
+    app = create_app(
+        cache_path=tmp_path / "legacy.json",
+        manifest_path=manifest_path,
+        scan_function=fake_scan,
+        visual_match_function=fake_visual_match,
+        review_path=review_path,
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/scan",
+            files={"image": ("card.jpg", jpeg_card_bytes, "image/jpeg")},
+        )
+        payload = response.json()
+        review = client.post(
+            f"/api/reviews/{payload['review_id']}",
+            json={"decision": "correct", "catalog_key": "en:set-025"},
+        )
+
+    assert response.status_code == 200
+    assert captured["same_pixels"] is True
+    assert captured["detection"] == _scan_result().detection
+    assert payload["matching"]["processing_ms"] >= 15
+    assert payload["matching"]["candidates"][0]["signals"][-1]["code"] == (
+        "visual_reference_similarity"
+    )
+    assert "corrected_image" not in payload
+    assert "corrected_image" not in response.text
+    assert review.status_code == 201
+
+    record = SQLiteReviewStore(review_path).get(payload["review_id"])
+    assert record is not None
+    assert record.evidence.candidates[0].signals[-1].code == "visual_reference_similarity"
+
+
+def test_legacy_injected_scan_result_skips_visual_enrichment(
+    tmp_path: Path,
+    jpeg_card_bytes: bytes,
+) -> None:
+    manifest_path = tmp_path / "catalog-manifest.json"
+    catalog = _catalog("en")
+    catalog = catalog.model_copy(
+        update={
+            "sets": [
+                catalog.sets[0].model_copy(
+                    update={"card_count_total": 165, "card_count_official": 165}
+                )
+            ],
+            "cards": [
+                catalog.cards[0].model_copy(
+                    update={
+                        "catalog_key": "en:set-025",
+                        "id": "set-025",
+                        "local_id": "025",
+                        "name": "Pikachu ex",
+                    }
+                )
+            ],
+        }
+    )
+    activate_catalogs([catalog], manifest_path=manifest_path)
+    visual_calls = 0
+
+    def fake_scan(_payload: bytes, **_kwargs: object) -> ScanResult:
+        return _scan_result()
+
+    def count_visual_calls(
+        _image: np.ndarray,
+        _detection: CardDetection,
+        matching: CardMatchingResult,
+    ) -> CardMatchingResult:
+        nonlocal visual_calls
+        visual_calls += 1
+        return matching
+
+    app = create_app(
+        cache_path=tmp_path / "legacy.json",
+        manifest_path=manifest_path,
+        scan_function=fake_scan,
+        visual_match_function=count_visual_calls,
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/scan",
+            files={"image": ("card.jpg", jpeg_card_bytes, "image/jpeg")},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["matching"]["status"] == "reliable"
+    assert visual_calls == 0
+
+
+def test_visual_reference_failure_falls_back_to_metadata_matching(
+    tmp_path: Path,
+    jpeg_card_bytes: bytes,
+) -> None:
+    manifest_path = tmp_path / "catalog-manifest.json"
+    catalog = _catalog("en")
+    catalog = catalog.model_copy(
+        update={
+            "sets": [
+                catalog.sets[0].model_copy(
+                    update={"card_count_total": 165, "card_count_official": 165}
+                )
+            ],
+            "cards": [
+                catalog.cards[0].model_copy(
+                    update={
+                        "catalog_key": "en:set-025",
+                        "id": "set-025",
+                        "local_id": "025",
+                        "name": "Pikachu ex",
+                        "image": "https://assets.tcgdex.net/en/sv/set/025",
+                    }
+                )
+            ],
+        }
+    )
+    activate_catalogs([catalog], manifest_path=manifest_path)
+
+    def fake_scan(_payload: bytes, **_kwargs: object) -> ProcessedScan:
+        return ProcessedScan(
+            result=_scan_result(),
+            corrected_image=np.full((620, 440, 3), 127, dtype=np.uint8),
+        )
+
+    def fail_fetch(_url: str) -> np.ndarray:
+        raise VisualReferenceError("offline")
+
+    app = create_app(
+        cache_path=tmp_path / "legacy.json",
+        manifest_path=manifest_path,
+        scan_function=fake_scan,
+        visual_match_function=VisualReferenceMatcher(fetcher=fail_fetch).enrich,
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/scan",
+            files={"image": ("card.jpg", jpeg_card_bytes, "image/jpeg")},
+        )
+
+    payload = response.json()
+    assert response.status_code == 200
+    assert payload["matching"]["status"] == "reliable"
+    assert payload["matching"]["candidates"][0]["warnings"] == [
+        "Visual reference unavailable: offline"
+    ]

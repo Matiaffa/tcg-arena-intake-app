@@ -8,12 +8,16 @@ import pytest
 from PIL import Image
 
 from tcg_arena_intake_app.config import MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS
+from tcg_arena_intake_app.models import OcrAnalysis
 from tcg_arena_intake_app.services.image_pipeline import (
     CARD_ASPECT_RATIO,
+    CorrectedCard,
     ImagePipelineError,
     _decode_image,
     _deskew_partial_card,
     detect_and_correct_card,
+    process_card_image,
+    process_card_image_with_pixels,
 )
 
 
@@ -212,7 +216,6 @@ def test_decode_rejects_unsafe_pixel_count_before_full_decode(
     assert calls == []
 
 
-
 @pytest.mark.parametrize("nested_shape", [False, True])
 def test_partial_deskew_accepts_opencv_hough_line_shapes(
     monkeypatch: pytest.MonkeyPatch,
@@ -246,3 +249,74 @@ def test_partial_deskew_accepts_opencv_hough_line_shapes(
 
     assert angle == pytest.approx(9.926, abs=0.01)
     assert corrected.shape != image.shape
+
+
+def test_processed_scan_keeps_lossless_oriented_pixels_private(
+    monkeypatch: pytest.MonkeyPatch,
+    jpeg_card_bytes: bytes,
+) -> None:
+    corrected = np.arange(24 * 18 * 3, dtype=np.uint8).reshape(24, 18, 3)
+
+    monkeypatch.setattr(
+        "tcg_arena_intake_app.services.image_pipeline.detect_and_correct_card",
+        lambda _image: CorrectedCard(
+            image=corrected.copy(),
+            detected=True,
+            confidence=0.91,
+            rotation_degrees=0,
+            method="perspective",
+            warning=None,
+        ),
+    )
+    monkeypatch.setattr(
+        "tcg_arena_intake_app.services.image_pipeline.analyze_ocr",
+        lambda _image: OcrAnalysis(
+            orientation_degrees=180,
+            confidence=0.8,
+            selected_language="en",
+            language_confidence=1.0,
+        ),
+    )
+
+    processed = process_card_image_with_pixels(
+        jpeg_card_bytes,
+        filename="card.jpg",
+        declared_content_type="image/jpeg",
+    )
+
+    assert np.array_equal(processed.corrected_image, cv2.rotate(corrected, cv2.ROTATE_180))
+    assert processed.result.corrected.width == 18
+    assert processed.result.corrected.height == 24
+    assert "corrected_image" not in processed.result.model_dump()
+
+
+def test_public_image_pipeline_wrapper_returns_only_scan_model(
+    monkeypatch: pytest.MonkeyPatch,
+    jpeg_card_bytes: bytes,
+) -> None:
+    monkeypatch.setattr(
+        "tcg_arena_intake_app.services.image_pipeline.analyze_ocr",
+        lambda _image: OcrAnalysis(
+            orientation_degrees=0,
+            confidence=0.8,
+            selected_language="en",
+            language_confidence=1.0,
+        ),
+    )
+    processed = process_card_image_with_pixels(
+        jpeg_card_bytes,
+        filename="card.jpg",
+        declared_content_type="image/jpeg",
+    )
+    monkeypatch.setattr(
+        "tcg_arena_intake_app.services.image_pipeline.process_card_image_with_pixels",
+        lambda *_args, **_kwargs: processed,
+    )
+
+    result = process_card_image(
+        jpeg_card_bytes,
+        filename="card.jpg",
+        declared_content_type="image/jpeg",
+    )
+
+    assert result is processed.result

@@ -67,8 +67,14 @@ def _evidence() -> ReviewEvidence:
                         code="collector_ratio",
                         label="Exact collector number",
                         contribution=0.68,
-                    )
+                    ),
+                    MatchSignal(
+                        code="visual_reference_similarity",
+                        label="Visual reference similarity 84%",
+                        contribution=0.06,
+                    ),
                 ],
+                warnings=["Visual reference used a lower-resolution catalog asset."],
             )
         ],
         scan_processing_ms=123,
@@ -120,7 +126,13 @@ def test_sqlite_review_store_persists_and_round_trips_complete_evidence(
     assert loaded.schema_version == REVIEW_SCHEMA_VERSION
     assert loaded.confirmed_catalog_key == "en:set-025"
     assert loaded.evidence.ocr.raw_text == "Pikachu ex\n025/165"
-    assert loaded.evidence.candidates[0].signals[0].code == "collector_ratio"
+    assert [signal.code for signal in loaded.evidence.candidates[0].signals] == [
+        "collector_ratio",
+        "visual_reference_similarity",
+    ]
+    assert loaded.evidence.candidates[0].warnings == [
+        "Visual reference used a lower-resolution catalog asset."
+    ]
 
     with sqlite3.connect(database_path) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == REVIEW_SCHEMA_VERSION

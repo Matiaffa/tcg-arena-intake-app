@@ -50,6 +50,14 @@ class CorrectedCard:
     warning: str | None
 
 
+@dataclass(frozen=True)
+class ProcessedScan:
+    """Private scan artifact that keeps normalized pixels out of API models."""
+
+    result: ScanResult
+    corrected_image: np.ndarray
+
+
 def _decode_image(payload: bytes) -> tuple[np.ndarray, str]:
     try:
         with Image.open(BytesIO(payload)) as opened:
@@ -433,13 +441,13 @@ def _preview(image: np.ndarray, *, quality: int) -> ImagePreview:
     )
 
 
-def process_card_image(
+def process_card_image_with_pixels(
     payload: bytes,
     *,
     filename: str,
     declared_content_type: str | None = None,
-) -> ScanResult:
-    """Run decode, correction, OCR, and in-memory preview generation."""
+) -> ProcessedScan:
+    """Run the scan while retaining normalized pixels for private visual matching."""
     started = time.perf_counter()
     original, actual_content_type = _decode_image(payload)
     correction = detect_and_correct_card(original)
@@ -453,7 +461,7 @@ def process_card_image(
     if ocr.orientation_degrees == 180:
         corrected = cv2.rotate(corrected, cv2.ROTATE_180)
 
-    return ScanResult(
+    result = ScanResult(
         filename=filename or "uploaded-card",
         content_type=actual_content_type,
         original=_preview(original, quality=88),
@@ -468,3 +476,18 @@ def process_card_image(
         ocr=ocr,
         processing_ms=max(0, round((time.perf_counter() - started) * 1000)),
     )
+    return ProcessedScan(result=result, corrected_image=corrected)
+
+
+def process_card_image(
+    payload: bytes,
+    *,
+    filename: str,
+    declared_content_type: str | None = None,
+) -> ScanResult:
+    """Compatibility wrapper returning the public scan model only."""
+    return process_card_image_with_pixels(
+        payload,
+        filename=filename,
+        declared_content_type=declared_content_type,
+    ).result

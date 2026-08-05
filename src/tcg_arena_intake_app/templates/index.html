@@ -146,7 +146,7 @@
       <section class="matching-section" aria-labelledby="matching-heading">
         <div class="matching-heading">
           <div>
-            <p class="eyebrow">Explainable catalog matching</p>
+            <p class="eyebrow">Metadata + visual-reference matching</p>
             <h3 id="matching-heading">
               {% if scan.matching.status == "reliable" %}Reliable candidate
               {% elif scan.matching.status == "review" %}Review required
@@ -291,13 +291,13 @@
     <section class="scope-grid">
       <article class="panel compact">
         <p class="eyebrow">Current milestone</p>
-        <h2>Local review persistence</h2>
-        <p>Correct and Incorrect decisions are stored with explainable scan evidence, without retaining uploaded images.</p>
+        <h2>Visual-reference matching</h2>
+        <p>Metadata candidates are conservatively reranked with bounded TCGdex image evidence, without retaining image bytes.</p>
       </article>
       <article class="panel compact">
         <p class="eyebrow">Next milestone</p>
-        <h2>Visual reference validation</h2>
-        <p>Use confirmed reviews to evaluate safe image-similarity signals without overriding metadata evidence.</p>
+        <h2>Persistent batch intake</h2>
+        <p>Persist multi-card intake sessions so bulk card-image imports can be tested safely before Shopify metadata work.</p>
       </article>
     </section>
   </main>

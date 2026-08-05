@@ -15,6 +15,7 @@ from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
+import numpy as np
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -35,6 +36,7 @@ from tcg_arena_intake_app.config import (
     review_database_path,
 )
 from tcg_arena_intake_app.models import (
+    CardDetection,
     CardMatchingResult,
     CatalogManifest,
     OcrAnalysis,
@@ -49,7 +51,11 @@ from tcg_arena_intake_app.services.catalog_index import (
     CatalogIndexUnavailable,
 )
 from tcg_arena_intake_app.services.catalog_sync import CatalogSyncError, synchronize_catalogs
-from tcg_arena_intake_app.services.image_pipeline import ImagePipelineError, process_card_image
+from tcg_arena_intake_app.services.image_pipeline import (
+    ImagePipelineError,
+    ProcessedScan,
+    process_card_image_with_pixels,
+)
 from tcg_arena_intake_app.services.review_store import (
     ReviewConflictError,
     ReviewContextStore,
@@ -59,12 +65,16 @@ from tcg_arena_intake_app.services.review_store import (
     build_review_evidence,
     decisions_match,
 )
+from tcg_arena_intake_app.services.visual_matching import VisualReferenceMatcher
 from tcg_arena_intake_app.tcgdex import TCGdexError
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 SyncFunction = Callable[..., Awaitable[CatalogManifest]]
-ScanFunction = Callable[..., ScanResult]
+ScanFunction = Callable[..., ScanResult | ProcessedScan]
 MatchFunction = Callable[[OcrAnalysis, CatalogIndex], CardMatchingResult]
+VisualMatchFunction = Callable[
+    [np.ndarray, CardDetection, CardMatchingResult], CardMatchingResult
+]
 MAX_MULTIPART_OVERHEAD = 128 * 1024
 SCAN_ARTIFACT_TTL_SECONDS = 10 * 60
 MAX_SCAN_ARTIFACTS = 24
@@ -319,10 +329,11 @@ def create_app(
     cache_path: Path | None = None,
     manifest_path: Path | None = None,
     sync_function: SyncFunction = synchronize_catalogs,
-    scan_function: ScanFunction = process_card_image,
+    scan_function: ScanFunction = process_card_image_with_pixels,
     scan_concurrency_limit: int = SCAN_CONCURRENCY_LIMIT,
     scan_admission_timeout_seconds: float = SCAN_ADMISSION_TIMEOUT_SECONDS,
     match_function: MatchFunction = match_ocr_to_catalog,
+    visual_match_function: VisualMatchFunction | None = None,
     catalog_index_store: CatalogIndexStore | None = None,
     review_path: Path | None = None,
     review_context_store: ReviewContextStore | None = None,
@@ -348,6 +359,7 @@ def create_app(
     artifacts = ScanArtifactStore()
     review_contexts = review_context_store or ReviewContextStore()
     reviews = review_store or SQLiteReviewStore(resolved_review_path)
+    visual_match = visual_match_function or VisualReferenceMatcher().enrich
 
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
 
@@ -401,16 +413,30 @@ def create_app(
 
         try:
             upload = await _read_single_image_upload(request)
-            result = await asyncio.to_thread(
+            scan_output = await asyncio.to_thread(
                 scan_function,
                 upload.payload,
                 filename=upload.filename,
                 declared_content_type=upload.content_type,
             )
+            if isinstance(scan_output, ProcessedScan):
+                result = scan_output.result
+                corrected_image = scan_output.corrected_image
+            else:
+                result = scan_output
+                corrected_image = None
+
             matching_started = time.perf_counter()
             try:
                 index = await asyncio.to_thread(index_store.get)
                 matching = await asyncio.to_thread(match_function, result.ocr, index)
+                if corrected_image is not None and matching.candidates:
+                    matching = await asyncio.to_thread(
+                        visual_match,
+                        corrected_image,
+                        result.detection,
+                        matching,
+                    )
             except CatalogIndexUnavailable as error:
                 matching = CardMatchingResult(
                     status="catalog_unavailable",
