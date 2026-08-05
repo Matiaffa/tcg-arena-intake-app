@@ -318,25 +318,24 @@ def catalog_status(
     try:
         manifest = read_manifest(manifest_path)
         if manifest is not None:
-            catalogs = read_active_catalogs(manifest_path)
             languages = [
                 CatalogLanguageStatus(
                     language=language,
-                    scope=catalog.scope,
-                    synced_at=catalog.synced_at,
-                    series_count=len(catalog.series),
-                    set_count=len(catalog.sets),
-                    card_count=len(catalog.cards),
-                    missing_image_count=catalog.validation.missing_image_count,
-                    incomplete_set_count=catalog.validation.incomplete_set_count,
-                    declared_missing_card_count=_declared_missing_card_count(catalog),
+                    scope=reference.scope,
+                    synced_at=reference.synced_at,
+                    series_count=reference.series_count,
+                    set_count=reference.set_count,
+                    card_count=reference.card_count,
+                    missing_image_count=reference.missing_image_count,
+                    incomplete_set_count=reference.incomplete_set_count or 0,
+                    declared_missing_card_count=reference.declared_missing_card_count or 0,
                     coverage_percent=_coverage_percent(
-                        len(catalog.cards),
-                        _declared_missing_card_count(catalog),
+                        reference.card_count,
+                        reference.declared_missing_card_count or 0,
                     ),
-                    validation_issue_count=manifest.snapshots[language].validation_issue_count,
+                    validation_issue_count=reference.validation_issue_count,
                 )
-                for language, catalog in sorted(catalogs.items())
+                for language, reference in sorted(manifest.snapshots.items())
             ]
             declared_missing_card_count = sum(
                 item.declared_missing_card_count for item in languages

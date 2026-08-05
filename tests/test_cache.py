@@ -101,8 +101,37 @@ def test_manifest_checksum_prevents_untrusted_snapshot_use(tmp_path: Path) -> No
         cache.read_active_catalogs(manifest_path)
 
     status = cache.catalog_status(manifest_path)
-    assert status.available is False
-    assert "checksum mismatch" in (status.warning or "")
+    assert status.available is True
+    assert status.warning is None
+    assert status.card_count == manifest.snapshots["en"].card_count
+
+
+def test_status_uses_manifest_metadata_without_reading_snapshots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manifest_path = tmp_path / "catalog-manifest.json"
+    manifest = cache.activate_catalogs(
+        [_catalog("en"), _catalog("ja")],
+        manifest_path=manifest_path,
+        activated_at=datetime(2026, 8, 5, 1, tzinfo=UTC),
+    )
+    snapshot_paths = {tmp_path / reference.filename for reference in manifest.snapshots.values()}
+    original_read_bytes = Path.read_bytes
+
+    def fail_on_snapshot_read(path: Path) -> bytes:
+        if path in snapshot_paths:
+            raise AssertionError(f"status read snapshot payload: {path.name}")
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_on_snapshot_read)
+
+    status = cache.catalog_status(manifest_path)
+
+    assert status.available is True
+    assert status.card_count == 2
+    assert [item.language for item in status.languages] == ["en", "ja"]
+    assert all(item.missing_image_count == 1 for item in status.languages)
 
 
 def test_legacy_cache_remains_read_only_fallback(tmp_path: Path) -> None:
