@@ -81,12 +81,12 @@
       <div class="image-compare">
         <figure>
           <figcaption>Uploaded image</figcaption>
-          <div class="image-stage"><img src="{{ scan.original.data_url }}" alt="Uploaded Pokémon card image"></div>
+          <div class="image-stage"><img src="{{ scan.original.artifact_url }}" alt="Uploaded Pokémon card image"></div>
           <small>{{ scan.original.width }} × {{ scan.original.height }}</small>
         </figure>
         <figure>
           <figcaption>Corrected card</figcaption>
-          <div class="image-stage corrected"><img src="{{ scan.corrected.data_url }}" alt="Perspective-corrected Pokémon card"></div>
+          <div class="image-stage corrected"><img src="{{ scan.corrected.artifact_url }}" alt="Perspective-corrected Pokémon card"></div>
           <small>{{ scan.corrected.width }} × {{ scan.corrected.height }}</small>
         </figure>
       </div>

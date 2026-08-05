@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
+from time import monotonic, sleep
 
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from tcg_arena_intake_app.app import create_app
+from tcg_arena_intake_app.app import ScanArtifactStore, create_app
 from tcg_arena_intake_app.cache import activate_catalogs
 from tcg_arena_intake_app.config import MAX_UPLOAD_BYTES
 from tcg_arena_intake_app.models import (
@@ -141,15 +143,18 @@ def test_api_sync_activates_english_and_japanese_catalogs(tmp_path: Path) -> Non
 
     with TestClient(app) as client:
         response = client.post("/api/catalog/sync")
+        for _ in range(50):
+            job = client.get("/api/catalog/sync")
+            if job.json()["state"] == "succeeded":
+                break
+            sleep(0.01)
         page = client.get("/")
 
-    assert response.status_code == 200
-    assert response.json()["available"] is True
-    assert [item["language"] for item in response.json()["languages"]] == ["en", "ja"]
+    assert response.status_code == 202
+    assert response.json()["state"] == "queued"
+    assert job.json() == {"state": "succeeded", "detail": None}
     assert captured["languages"] == ("en", "ja")
     assert captured["scope"] == "all"
-    assert response.json()["warning"] is None
-    assert response.json()["coverage_percent"] == 100.0
     assert "EN" in page.text
     assert "JA" in page.text
     assert "Known cards" in page.text
@@ -177,6 +182,90 @@ def test_browser_and_api_upload_return_scan_result(tmp_path: Path, jpeg_card_byt
     assert "Corrected card" in browser.text
     assert api.status_code == 200
     assert api.json()["ocr"]["collector_numbers"] == ["025/165"]
+    assert "data_url" not in api.json()["original"]
+    assert "data_url" not in api.json()["corrected"]
+    assert "data:image" not in api.text
+    assert "/scan-artifacts/" in browser.text
+
+
+def test_browser_scan_artifact_serves_preview_without_embedding_base64(
+    tmp_path: Path, jpeg_card_bytes: bytes
+) -> None:
+    def fake_scan(_payload: bytes, **_kwargs: object) -> ScanResult:
+        return _scan_result()
+
+    app = create_app(
+        cache_path=tmp_path / "legacy.json",
+        manifest_path=tmp_path / "manifest.json",
+        scan_function=fake_scan,
+    )
+
+    with TestClient(app) as client:
+        page = client.post("/scan", files={"image": ("card.jpg", jpeg_card_bytes, "image/jpeg")})
+        artifact_path = page.text.split('src="/scan-artifacts/', 1)[1].split('"', 1)[0]
+        artifact = client.get(f"/scan-artifacts/{artifact_path}")
+
+    assert "data:image" not in page.text
+    assert artifact.status_code == 200
+    assert artifact.headers["content-type"] == "image/jpeg"
+    assert artifact.headers["cache-control"] == "no-store, max-age=0"
+    assert artifact.content == b"fake"
+
+
+def test_scan_artifact_store_expires_and_bounds_items() -> None:
+    store = ScanArtifactStore(ttl_seconds=60, max_items=2)
+    first = store.put_data_url("data:image/jpeg;base64,Zmlyc3Q=", mime_type="image/jpeg")
+    second = store.put_data_url("data:image/jpeg;base64,c2Vjb25k", mime_type="image/jpeg")
+    third = store.put_data_url("data:image/jpeg;base64,dGhpcmQ=", mime_type="image/jpeg")
+
+    assert store.get(first) is None
+    assert store.get(second) is not None
+    assert store.get(third) is not None
+
+    expiring = ScanArtifactStore(ttl_seconds=0, max_items=2)
+    artifact_id = expiring.put_data_url("data:image/jpeg;base64,ZmFrZQ==", mime_type="image/jpeg")
+    assert expiring.get(artifact_id) is None
+
+
+def test_scan_admission_rejects_when_concurrency_slot_is_busy(
+    tmp_path: Path, jpeg_card_bytes: bytes
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_scan(_payload: bytes, **_kwargs: object) -> ScanResult:
+        entered.set()
+        release.wait(timeout=2)
+        return _scan_result()
+
+    app = create_app(
+        cache_path=tmp_path / "legacy.json",
+        manifest_path=tmp_path / "manifest.json",
+        scan_function=blocking_scan,
+        scan_concurrency_limit=1,
+        scan_admission_timeout_seconds=0.01,
+    )
+    upload = {"image": ("card.jpg", jpeg_card_bytes, "image/jpeg")}
+
+    with TestClient(app) as client:
+        first_response: dict[str, object] = {}
+
+        def run_first_scan() -> None:
+            first_response["response"] = client.post("/api/scan", files=upload)
+
+        thread = threading.Thread(target=run_first_scan)
+        thread.start()
+        assert entered.wait(timeout=1)
+        started = monotonic()
+        second = client.post("/api/scan", files=upload)
+        elapsed = monotonic() - started
+        release.set()
+        thread.join(timeout=2)
+
+    assert second.status_code == 503
+    assert "Scanner is busy" in second.json()["detail"]
+    assert elapsed < 0.5
+    assert first_response["response"].status_code == 200
 
 
 def test_scan_rejects_empty_unsupported_corrupt_and_oversized_uploads(
@@ -189,9 +278,7 @@ def test_scan_rejects_empty_unsupported_corrupt_and_oversized_uploads(
 
     with TestClient(app) as client:
         empty = client.post("/api/scan", files={"image": ("empty.jpg", b"", "image/jpeg")})
-        unsupported = client.post(
-            "/api/scan", files={"image": ("card.txt", b"text", "text/plain")}
-        )
+        unsupported = client.post("/api/scan", files={"image": ("card.txt", b"text", "text/plain")})
         gif_payload = BytesIO()
         Image.new("RGB", (8, 8), "white").save(gif_payload, format="GIF")
         unsupported_format = client.post(
@@ -223,9 +310,7 @@ def test_browser_escapes_ocr_and_error_text(tmp_path: Path, jpeg_card_bytes: byt
         scan_function=unsafe_scan,
     )
     with TestClient(unsafe_app) as client:
-        page = client.post(
-            "/scan", files={"image": ("card.jpg", jpeg_card_bytes, "image/jpeg")}
-        )
+        page = client.post("/scan", files={"image": ("card.jpg", jpeg_card_bytes, "image/jpeg")})
 
     assert "<script>alert" not in page.text
     assert "&lt;script&gt;alert" in page.text
@@ -261,14 +346,34 @@ def test_catalog_sync_errors_are_safe_and_do_not_replace_status(tmp_path: Path) 
     )
 
     with TestClient(app) as client:
+        browser = client.post("/catalog/sync", follow_redirects=False)
+        for _ in range(50):
+            job = client.get("/api/catalog/sync")
+            if job.json()["state"] == "failed":
+                break
+            sleep(0.01)
+        api = client.post("/api/catalog/sync")
+
+    assert browser.status_code == 303
+    assert "<b>catalog unavailable</b>" not in browser.text
+    assert job.json() == {"state": "failed", "detail": "<b>catalog unavailable</b>"}
+    assert api.status_code == 202
+
+
+def test_catalog_sync_mutations_require_local_client(tmp_path: Path) -> None:
+    app = create_app(
+        cache_path=tmp_path / "legacy.json",
+        manifest_path=tmp_path / "manifest.json",
+    )
+
+    with TestClient(app, client=("203.0.113.1", 12345)) as client:
         browser = client.post("/catalog/sync")
         api = client.post("/api/catalog/sync")
 
-    assert browser.status_code == 502
-    assert "<b>catalog unavailable</b>" not in browser.text
-    assert "&lt;b&gt;catalog unavailable&lt;/b&gt;" in browser.text
-    assert api.status_code == 502
-    assert api.json()["detail"] == "<b>catalog unavailable</b>"
+    assert browser.status_code == 403
+    assert "only available from the local app" in browser.text
+    assert api.status_code == 403
+    assert api.json()["detail"] == "Catalog sync is only available from the local app."
 
 
 def test_catalog_coverage_warning_and_language_metrics_are_rendered(tmp_path: Path) -> None:

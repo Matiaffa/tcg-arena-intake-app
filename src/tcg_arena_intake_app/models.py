@@ -217,7 +217,8 @@ class ImagePreview(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mime_type: str
-    data_url: str
+    data_url: str | None = None
+    artifact_url: str | None = None
     width: int
     height: int
 

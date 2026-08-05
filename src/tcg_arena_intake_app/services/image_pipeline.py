@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from tcg_arena_intake_app.config import MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS
 from tcg_arena_intake_app.models import CardDetection, ImagePreview, ScanResult
 from tcg_arena_intake_app.services.ocr import OcrProcessingError, analyze_ocr
 
@@ -49,6 +50,19 @@ def _decode_image(payload: bytes) -> tuple[np.ndarray, str]:
                 raise ImagePipelineError(
                     "Unsupported image format. Upload a JPEG, PNG, or WebP image.",
                     status_code=415,
+                )
+            width, height = opened.size
+            if width < 2 or height < 2:
+                raise ImagePipelineError("The uploaded image has invalid dimensions.")
+            if max(width, height) > MAX_IMAGE_DIMENSION:
+                raise ImagePipelineError(
+                    f"The uploaded image exceeds the {MAX_IMAGE_DIMENSION}px dimension limit.",
+                    status_code=413,
+                )
+            if width * height > MAX_IMAGE_PIXELS:
+                raise ImagePipelineError(
+                    "The uploaded image has too many pixels to scan safely.",
+                    status_code=413,
                 )
             opened.load()
             oriented = ImageOps.exif_transpose(opened).convert("RGB")

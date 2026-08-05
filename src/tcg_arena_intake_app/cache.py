@@ -99,9 +99,7 @@ def read_catalog(path: Path) -> CatalogCache | LegacyCatalogCache | None:
     except ValidationError as error:
         raise CatalogCacheError(f"Catalog validation failed: {path}") from error
 
-    raise CatalogCacheError(
-        f"Unsupported catalog schema version {schema_version!r}: {path}"
-    )
+    raise CatalogCacheError(f"Unsupported catalog schema version {schema_version!r}: {path}")
 
 
 def read_manifest(path: Path) -> CatalogManifest | None:
@@ -240,13 +238,11 @@ def read_active_catalogs(manifest_path: Path) -> dict[str, CatalogCache]:
             or catalog.validation.missing_image_count != reference.missing_image_count
             or (
                 reference.incomplete_set_count is not None
-                and catalog.validation.incomplete_set_count
-                != reference.incomplete_set_count
+                and catalog.validation.incomplete_set_count != reference.incomplete_set_count
             )
             or (
                 reference.declared_missing_card_count is not None
-                and _declared_missing_card_count(catalog)
-                != reference.declared_missing_card_count
+                and _declared_missing_card_count(catalog) != reference.declared_missing_card_count
             )
             or validation_issue_count != reference.validation_issue_count
         ):
@@ -265,11 +261,7 @@ def _declared_missing_card_count(catalog: CatalogCache) -> int:
     if recorded is not None:
         return recorded
 
-    cards_per_set = Counter(
-        card.set_id
-        for card in catalog.cards
-        if card.set_id is not None
-    )
+    cards_per_set = Counter(card.set_id for card in catalog.cards if card.set_id is not None)
     return sum(
         max(set_record.card_count_total - cards_per_set[set_record.id], 0)
         for set_record in catalog.sets
@@ -288,8 +280,7 @@ def _catalog_warning(languages: list[CatalogLanguageStatus]) -> str | None:
     incomplete_sets = sum(item.incomplete_set_count for item in languages)
     available_cards = sum(item.card_count for item in languages)
     relationship_issues = sum(
-        max(item.validation_issue_count - item.incomplete_set_count, 0)
-        for item in languages
+        max(item.validation_issue_count - item.incomplete_set_count, 0) for item in languages
     )
 
     messages: list[str] = []

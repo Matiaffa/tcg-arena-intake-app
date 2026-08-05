@@ -10,6 +10,7 @@ import numpy as np
 import pytesseract
 from pytesseract import Output
 
+from tcg_arena_intake_app.config import OCR_TESSERACT_TIMEOUT_SECONDS
 from tcg_arena_intake_app.models import OcrAnalysis
 
 COLLECTOR_NUMBER_PATTERN = re.compile(r"(?<!\d)(\d{1,4})\s*[/\\]\s*(\d{1,4})(?!\d)")
@@ -111,11 +112,7 @@ def _name_quality(line: str) -> float:
 
     meaningful_words = sum(len(word) >= 2 for word in words)
     return (
-        letters
-        + meaningful_words * 7
-        - single_character_words * 8
-        - digits * 8
-        - punctuation * 2
+        letters + meaningful_words * 7 - single_character_words * 8 - digits * 8 - punctuation * 2
     )
 
 
@@ -150,11 +147,7 @@ def _crop_relative(
 
 
 def _upscaled_gray(image: np.ndarray, *, scale: float) -> np.ndarray:
-    gray = (
-        cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        if image.ndim == 3
-        else image.copy()
-    )
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image.copy()
     return cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
 
 
@@ -205,6 +198,7 @@ def _read_processed(
     *,
     page_segmentation_mode: int,
     whitelist: str | None = None,
+    timeout_seconds: float = OCR_TESSERACT_TIMEOUT_SECONDS,
 ) -> OcrRead:
     config = f"--oem 3 --psm {page_segmentation_mode}"
     if whitelist:
@@ -216,7 +210,10 @@ def _read_processed(
             lang="eng",
             config=config,
             output_type=Output.DICT,
+            timeout=timeout_seconds,
         )
+    except RuntimeError as error:
+        raise OcrProcessingError("Tesseract timed out while analyzing the card image.") from error
     except (pytesseract.TesseractError, pytesseract.TesseractNotFoundError) as error:
         raise OcrProcessingError("Tesseract could not analyze the corrected card image.") from error
 
@@ -301,9 +298,7 @@ def _read_title(image: np.ndarray) -> OcrRead:
 def _best_collector_read(reads: list[OcrRead]) -> OcrRead:
     def score(read: OcrRead) -> tuple[int, int, float, int, int]:
         collector_numbers = extract_collector_numbers(read.text)
-        has_explicit_number = bool(
-            collector_numbers and COLLECTOR_NUMBER_PATTERN.search(read.text)
-        )
+        has_explicit_number = bool(collector_numbers and COLLECTOR_NUMBER_PATTERN.search(read.text))
         useful = sum(character.isdigit() or character in "/\\" for character in read.text)
         return (
             int(has_explicit_number),
@@ -401,9 +396,7 @@ def _build_candidate(
     collector_read: OcrRead,
     full_read: OcrRead,
 ) -> OrientationCandidate:
-    collector_numbers = extract_collector_numbers(
-        f"{collector_read.text}\n{full_read.text}"
-    )
+    collector_numbers = extract_collector_numbers(f"{collector_read.text}\n{full_read.text}")
     card_name_hint = extract_card_name_hint(title_read.text)
     raw_sections = [
         f"[Title]\n{title_read.text.strip()}",
@@ -442,8 +435,7 @@ def analyze_ocr(
     """Analyze targeted upright regions and retry at 180 degrees when needed."""
     if reader is not None:
         candidates = [
-            _orientation_candidate_with_reader(image, degrees, reader)
-            for degrees in (0, 180)
+            _orientation_candidate_with_reader(image, degrees, reader) for degrees in (0, 180)
         ]
     else:
         upright = _targeted_orientation_candidate(image, 0)

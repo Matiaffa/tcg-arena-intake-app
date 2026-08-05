@@ -149,9 +149,7 @@ def _normalize_set(
 ) -> SetRecord:
     set_id = _required_identifier(payload, "id", f"{language} set")
     if set_id != expected_set_id:
-        raise CatalogSyncError(
-            f"Requested set {language}:{expected_set_id} returned ID {set_id!r}"
-        )
+        raise CatalogSyncError(f"Requested set {language}:{expected_set_id} returned ID {set_id!r}")
     set_name = _required_text(payload, "name", f"{language} set {set_id}")
     declared_series = payload.get("serie")
     if isinstance(declared_series, dict):
@@ -254,8 +252,7 @@ async def _selected_scope_inputs(
         selected_series_ids=selected_series_ids,
     )
     selected_ids = [
-        _required_identifier(item, "id", f"{language} series summary")
-        for item in selected
+        _required_identifier(item, "id", f"{language} series summary") for item in selected
     ]
     series_payloads = await _bounded_map(
         selected_ids,
@@ -421,9 +418,7 @@ async def build_catalog(
                 detailed_card_order.append(card.catalog_key)
                 continue
             if existing != card:
-                raise CatalogSyncError(
-                    f"Conflicting duplicate card record: {card.catalog_key}"
-                )
+                raise CatalogSyncError(f"Conflicting duplicate card record: {card.catalog_key}")
             duplicate_card_count += 1
 
         missing_from_set = max(set_record.card_count_total - len(set_card_keys), 0)

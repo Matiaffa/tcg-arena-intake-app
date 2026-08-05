@@ -169,9 +169,7 @@ def test_all_scope_keeps_unmapped_index_cards_searchable() -> None:
                 "name": "Set",
                 "serie": {"id": "SV", "name": "Series"},
                 "cardCount": {"total": 1, "official": 1},
-                "cards": [
-                    {"id": "SV1-001", "localId": "001", "name": "Mapped"}
-                ],
+                "cards": [{"id": "SV1-001", "localId": "001", "name": "Mapped"}],
             }
         },
     }
@@ -208,9 +206,7 @@ def test_all_scope_marks_index_set_conflicts_as_incomplete() -> None:
                 "name": "Set",
                 "serie": {"id": "SV", "name": "Series"},
                 "cardCount": {"total": 1, "official": 1},
-                "cards": [
-                    {"id": "SV1-001", "localId": "1", "name": "Set name"}
-                ],
+                "cards": [{"id": "SV1-001", "localId": "1", "name": "Set name"}],
             }
         },
     }

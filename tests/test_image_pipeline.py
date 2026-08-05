@@ -4,10 +4,13 @@ from io import BytesIO
 
 import cv2
 import numpy as np
+import pytest
 from PIL import Image
 
+from tcg_arena_intake_app.config import MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS
 from tcg_arena_intake_app.services.image_pipeline import (
     CARD_ASPECT_RATIO,
+    ImagePipelineError,
     _decode_image,
     detect_and_correct_card,
 )
@@ -136,3 +139,44 @@ def test_decode_respects_exif_orientation() -> None:
 
     assert content_type == "image/jpeg"
     assert decoded.shape[:2] == (320, 180)
+
+
+def test_decode_rejects_unsafe_dimensions_before_full_decode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def fail_load(self: Image.Image) -> None:
+        calls.append("load")
+        raise AssertionError("load should not run for oversized headers")
+
+    payload = BytesIO()
+    Image.new("RGB", (MAX_IMAGE_DIMENSION + 1, 2), "white").save(payload, format="PNG")
+    monkeypatch.setattr(Image.Image, "load", fail_load)
+
+    with pytest.raises(ImagePipelineError) as error:
+        _decode_image(payload.getvalue())
+
+    assert error.value.status_code == 413
+    assert calls == []
+
+
+def test_decode_rejects_unsafe_pixel_count_before_full_decode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def fail_load(self: Image.Image) -> None:
+        calls.append("load")
+        raise AssertionError("load should not run for oversized headers")
+
+    side = int(MAX_IMAGE_PIXELS**0.5) + 1
+    payload = BytesIO()
+    Image.new("RGB", (side, side), "white").save(payload, format="PNG")
+    monkeypatch.setattr(Image.Image, "load", fail_load)
+
+    with pytest.raises(ImagePipelineError) as error:
+        _decode_image(payload.getvalue())
+
+    assert error.value.status_code == 413
+    assert calls == []

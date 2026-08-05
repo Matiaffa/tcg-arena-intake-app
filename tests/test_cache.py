@@ -167,9 +167,7 @@ def test_successful_activation_removes_stale_generated_snapshots(tmp_path: Path)
     cache.activate_catalogs([_catalog()], manifest_path=manifest_path)
     first_files = set(tmp_path.glob("tcgdex-*-*-*.json"))
 
-    updated = _catalog().model_copy(
-        update={"synced_at": datetime(2026, 8, 6, tzinfo=UTC)}
-    )
+    updated = _catalog().model_copy(update={"synced_at": datetime(2026, 8, 6, tzinfo=UTC)})
     cache.activate_catalogs([updated], manifest_path=manifest_path)
     second_files = set(tmp_path.glob("tcgdex-*-*-*.json"))
 

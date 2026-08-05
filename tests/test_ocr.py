@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from tcg_arena_intake_app.services import ocr
 from tcg_arena_intake_app.services.ocr import (
+    OcrProcessingError,
     OcrRead,
     analyze_ocr,
     extract_card_name_hint,
@@ -62,6 +64,21 @@ def test_title_reader_includes_tight_single_line_pass(monkeypatch) -> None:
 
     assert selected.text == "Mega Greninja"
     assert page_segmentation_modes == [7, 6, 6]
+
+
+def test_tesseract_timeout_is_domain_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    def timeout_image_to_data(*_args: object, **kwargs: object) -> object:
+        captured.update(kwargs)
+        raise RuntimeError("Tesseract process timeout")
+
+    monkeypatch.setattr(ocr.pytesseract, "image_to_data", timeout_image_to_data)
+
+    with pytest.raises(OcrProcessingError, match="timed out"):
+        ocr._read_processed(np.zeros((20, 20), dtype=np.uint8), page_segmentation_mode=6)
+
+    assert captured["timeout"] > 0
 
 
 def test_explicit_collector_number_beats_compact_high_confidence_read() -> None:
