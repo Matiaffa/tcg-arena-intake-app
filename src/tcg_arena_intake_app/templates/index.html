@@ -114,38 +114,74 @@
     <section class="panel catalog-panel">
       <div class="panel-heading">
         <div>
-          <p class="eyebrow">TCGdex cache</p>
-          <h2>{% if status.available %}Catalog ready{% else %}No local catalog yet{% endif %}</h2>
+          <p class="eyebrow">TCGdex catalogs</p>
+          <h2>{% if status.available %}Catalog data available{% else %}No trusted catalog yet{% endif %}</h2>
+          <p class="muted">Language-specific snapshots are validated and activated through one atomic manifest.</p>
         </div>
         <span class="status-dot {% if status.available %}ready{% endif %}" aria-hidden="true"></span>
       </div>
+
+      {% if catalog_error %}
+      <div class="alert" role="alert">
+        <strong>Catalog synchronization failed.</strong>
+        <span>{{ catalog_error }}</span>
+      </div>
+      {% endif %}
 
       {% if status.available %}
       <dl class="metrics">
         <div><dt>Series</dt><dd>{{ status.series_count }}</dd></div>
         <div><dt>Sets</dt><dd>{{ status.set_count }}</dd></div>
-        <div><dt>Cards</dt><dd>{{ status.card_count }}</dd></div>
+        <div><dt>Known cards</dt><dd>{{ status.card_count }}</dd></div>
       </dl>
-      <p class="muted">Last synchronized: {{ status.synced_at }}</p>
+
+      {% if status.warning %}
+      <div class="notice catalog-warning"><p>{{ status.warning }}</p></div>
+      {% endif %}
+
+      <div class="language-grid">
+        {% for catalog in status.languages %}
+        <article class="language-card">
+          <div>
+            <span class="language-code">{{ catalog.language|upper }}</span>
+            <strong>{{ catalog.scope|replace("-", " ")|title }}</strong>
+          </div>
+          <dl>
+            <div><dt>Series</dt><dd>{{ catalog.series_count }}</dd></div>
+            <div><dt>Sets</dt><dd>{{ catalog.set_count }}</dd></div>
+            <div><dt>Known cards</dt><dd>{{ catalog.card_count }}</dd></div>
+            <div><dt>Coverage</dt><dd>{% if catalog.coverage_percent is not none %}{{ "%.1f"|format(catalog.coverage_percent) }}%{% else %}Unknown{% endif %}</dd></div>
+            <div><dt>Declared missing</dt><dd>{{ catalog.declared_missing_card_count }}</dd></div>
+            <div><dt>Incomplete sets</dt><dd>{{ catalog.incomplete_set_count }}</dd></div>
+          </dl>
+          <small>Missing reference images: {{ catalog.missing_image_count }} · Synced {{ catalog.synced_at }}</small>
+        </article>
+        {% endfor %}
+      </div>
       {% else %}
-      <p class="muted">Synchronize Mega Evolution and Scarlet &amp; Violet before card matching is added.</p>
+      {% if status.warning %}
+      <div class="alert"><strong>Catalog validation failed.</strong><span>{{ status.warning }}</span></div>
+      {% else %}
+      <p class="muted">Synchronize the complete English and Japanese catalogs before ranked matching is enabled.</p>
+      {% endif %}
       {% endif %}
 
       <form method="post" action="/catalog/sync">
-        <button class="secondary-button" type="submit">Synchronize TCGdex</button>
+        <button class="secondary-button" type="submit">Synchronize full EN + JA catalogs</button>
       </form>
+      <p class="catalog-help">This is a read-only bulk operation and may take a minute. Existing active snapshots remain available until replacement data validates.</p>
     </section>
 
     <section class="scope-grid">
       <article class="panel compact">
         <p class="eyebrow">Current milestone</p>
-        <h2>Image correction and OCR</h2>
-        <p>In-memory upload, border detection, perspective correction, orientation analysis, and OCR identifiers.</p>
+        <h2>Multilingual catalog foundation</h2>
+        <p>Atomic English and Japanese catalog snapshots, validation, retries, and migration-safe legacy handling.</p>
       </article>
       <article class="panel compact">
         <p class="eyebrow">Next milestone</p>
-        <h2>Ranked card matching</h2>
-        <p>Compare OCR identifiers with the local TCGdex catalog and return the top three likely card matches.</p>
+        <h2>Explainable ranked matching</h2>
+        <p>Detect language, compare OCR signals with the correct catalog, and return only meaningful card candidates.</p>
       </article>
     </section>
   </main>

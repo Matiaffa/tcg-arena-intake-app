@@ -229,3 +229,46 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   .file-field { align-items: flex-start; flex-wrap: wrap; }
   .file-field input { width: 100%; }
 }
+
+.catalog-warning { margin-bottom: 18px; }
+.language-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin: 20px 0;
+}
+.language-card {
+  padding: 17px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035);
+}
+.language-card > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.language-code {
+  display: inline-grid;
+  place-items: center;
+  min-width: 38px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(130, 101, 255, 0.14);
+  color: #d3cbff;
+  font-size: 0.78rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+}
+.language-card dl {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin: 16px 0 12px;
+}
+.language-card dl div { min-width: 0; }
+.language-card dt { color: #838a99; font-size: 0.7rem; text-transform: uppercase; }
+.language-card dd { margin: 4px 0 0; font-weight: 800; }
+.language-card small, .catalog-help { color: #838a99; line-height: 1.5; }
+.catalog-help { margin: 12px 0 0; font-size: 0.84rem; }

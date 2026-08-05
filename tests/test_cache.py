@@ -1,45 +1,202 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from tcg_arena_intake_app import cache
-from tcg_arena_intake_app.models import CatalogCache
+from tcg_arena_intake_app.models import (
+    CardRecord,
+    CatalogCache,
+    CatalogValidationSummary,
+    SeriesRecord,
+    SetRecord,
+)
 
 
-def _catalog() -> CatalogCache:
+def _catalog(language: str = "en", scope: str = "all") -> CatalogCache:
     return CatalogCache(
-        schema_version=1,
         synced_at=datetime(2026, 8, 5, tzinfo=UTC),
-        language="en",
-        supported_series=[],
-        sets=[],
-        cards=[],
+        language=language,
+        scope=scope,
+        source_base_url="https://api.tcgdex.net/v2",
+        series=[
+            SeriesRecord(
+                catalog_key=f"{language}:series",
+                language=language,
+                id="series",
+                name="Series",
+                set_ids=["set"],
+            )
+        ],
+        sets=[
+            SetRecord(
+                catalog_key=f"{language}:set",
+                language=language,
+                id="set",
+                name="Set",
+                series_id="series",
+                series_name="Series",
+                card_count_total=1,
+                card_count_official=1,
+            )
+        ],
+        cards=[
+            CardRecord(
+                catalog_key=f"{language}:set-001",
+                language=language,
+                id="set-001",
+                local_id="001",
+                name="Card",
+                set_id="set",
+                set_name="Set",
+                series_id="series",
+                series_name="Series",
+            )
+        ],
+        validation=CatalogValidationSummary(missing_image_count=1),
     )
 
 
-def test_missing_cache_status(tmp_path: Path) -> None:
-    path = tmp_path / "catalog.json"
-    status = cache.catalog_status(path)
+def test_content_addressed_snapshots_and_atomic_manifest(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "catalog-manifest.json"
+    manifest = cache.activate_catalogs(
+        [_catalog("en"), _catalog("ja")],
+        manifest_path=manifest_path,
+        activated_at=datetime(2026, 8, 5, 1, tzinfo=UTC),
+    )
 
-    assert status.available is False
-    assert status.cache_path == str(path)
-    assert status.card_count == 0
-
-
-def test_atomic_cache_write_uses_replace(tmp_path: Path, monkeypatch) -> None:
-    path = tmp_path / "catalog.json"
-    calls: list[tuple[Path, Path]] = []
-    real_replace = cache.os.replace
-
-    def recording_replace(source: Path, destination: Path) -> None:
-        calls.append((Path(source), Path(destination)))
-        real_replace(source, destination)
-
-    monkeypatch.setattr(cache.os, "replace", recording_replace)
-    cache.write_catalog_atomic(_catalog(), path)
-
-    assert calls and calls[0][1] == path
-    assert calls[0][0].parent == path.parent
-    assert cache.read_catalog(path) == _catalog()
+    assert manifest_path.exists()
+    assert set(manifest.snapshots) == {"en", "ja"}
+    assert manifest.snapshots["en"].filename.startswith("tcgdex-en-all-")
+    assert manifest.snapshots["ja"].filename.startswith("tcgdex-ja-all-")
+    assert all(reference.filename.endswith(".json") for reference in manifest.snapshots.values())
     assert list(tmp_path.glob("*.tmp")) == []
+
+    active = cache.read_active_catalogs(manifest_path)
+    assert set(active) == {"en", "ja"}
+    assert active["ja"].cards[0].catalog_key == "ja:set-001"
+
+    status = cache.catalog_status(manifest_path)
+    assert status.available is True
+    assert status.schema_version == 2
+    assert status.card_count == 2
+    assert status.declared_missing_card_count == 0
+    assert status.incomplete_set_count == 0
+    assert status.coverage_percent == 100.0
+    assert status.warning is None
+    assert [item.language for item in status.languages] == ["en", "ja"]
+    assert all(item.coverage_percent == 100.0 for item in status.languages)
+
+
+def test_manifest_checksum_prevents_untrusted_snapshot_use(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "catalog-manifest.json"
+    manifest = cache.activate_catalogs([_catalog()], manifest_path=manifest_path)
+    snapshot_path = tmp_path / manifest.snapshots["en"].filename
+    snapshot_path.write_text("{}\n", encoding="utf-8")
+
+    with pytest.raises(cache.CatalogCacheError, match="checksum mismatch"):
+        cache.read_active_catalogs(manifest_path)
+
+    status = cache.catalog_status(manifest_path)
+    assert status.available is False
+    assert "checksum mismatch" in (status.warning or "")
+
+
+def test_legacy_cache_remains_read_only_fallback(tmp_path: Path) -> None:
+    legacy_path = tmp_path / "tcgdex-en.json"
+    legacy_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "synced_at": "2026-08-05T00:00:00Z",
+                "language": "en",
+                "supported_series": [{"id": "sv", "name": "Scarlet & Violet", "set_ids": []}],
+                "sets": [],
+                "cards": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    status = cache.catalog_status(
+        tmp_path / "catalog-manifest.json",
+        legacy_path=legacy_path,
+    )
+
+    assert status.available is True
+    assert status.legacy is True
+    assert status.schema_version == 1
+    assert status.languages[0].scope == "legacy-selected"
+    assert "legacy English" in (status.warning or "")
+
+
+def test_successful_activation_removes_stale_generated_snapshots(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "catalog-manifest.json"
+    cache.activate_catalogs([_catalog()], manifest_path=manifest_path)
+    first_files = set(tmp_path.glob("tcgdex-*-*-*.json"))
+
+    updated = _catalog().model_copy(
+        update={"synced_at": datetime(2026, 8, 6, tzinfo=UTC)}
+    )
+    cache.activate_catalogs([updated], manifest_path=manifest_path)
+    second_files = set(tmp_path.glob("tcgdex-*-*-*.json"))
+
+    assert len(first_files) == 1
+    assert len(second_files) == 1
+    assert first_files != second_files
+
+
+def test_status_reports_catalog_coverage_and_precise_missing_card_warning(
+    tmp_path: Path,
+) -> None:
+    manifest_path = tmp_path / "catalog-manifest.json"
+    english = _catalog("en").model_copy(
+        update={
+            "validation": CatalogValidationSummary(
+                missing_image_count=1,
+                incomplete_set_count=1,
+                declared_missing_card_count=2,
+            )
+        }
+    )
+    japanese = _catalog("ja").model_copy(
+        update={
+            "validation": CatalogValidationSummary(
+                missing_image_count=1,
+                incomplete_set_count=2,
+                declared_missing_card_count=3,
+            )
+        }
+    )
+
+    manifest = cache.activate_catalogs(
+        [english, japanese],
+        manifest_path=manifest_path,
+    )
+    status = cache.catalog_status(manifest_path)
+
+    assert manifest.snapshots["en"].declared_missing_card_count == 2
+    assert manifest.snapshots["ja"].incomplete_set_count == 2
+    assert status.card_count == 2
+    assert status.declared_missing_card_count == 5
+    assert status.incomplete_set_count == 3
+    assert status.coverage_percent == 28.6
+
+    by_language = {item.language: item for item in status.languages}
+    assert by_language["en"].card_count == 1
+    assert by_language["en"].declared_missing_card_count == 2
+    assert by_language["en"].incomplete_set_count == 1
+    assert by_language["en"].coverage_percent == 33.3
+    assert by_language["ja"].declared_missing_card_count == 3
+    assert by_language["ja"].incomplete_set_count == 2
+    assert by_language["ja"].coverage_percent == 25.0
+
+    warning = status.warning or ""
+    assert "5 declared card records" in warning
+    assert "3 incomplete sets" in warning
+    assert "cannot be searched or automatically matched" in warning
+    assert "2 available records remain searchable" in warning
+    assert "Those records remain searchable" not in warning

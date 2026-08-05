@@ -12,20 +12,23 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from tcg_arena_intake_app.cache import catalog_status
+from tcg_arena_intake_app.cache import CatalogCacheError, catalog_status
 from tcg_arena_intake_app.config import (
     ALLOWED_IMAGE_MIME_TYPES,
     APP_NAME,
     APP_VERSION,
+    ENABLED_CATALOG_LANGUAGES,
     MAX_UPLOAD_BYTES,
-    catalog_cache_path,
+    catalog_manifest_path,
+    legacy_catalog_cache_path,
 )
-from tcg_arena_intake_app.models import CatalogCache, ScanResult
-from tcg_arena_intake_app.services.catalog_sync import synchronize_catalog
+from tcg_arena_intake_app.models import CatalogManifest, ScanResult
+from tcg_arena_intake_app.services.catalog_sync import CatalogSyncError, synchronize_catalogs
 from tcg_arena_intake_app.services.image_pipeline import ImagePipelineError, process_card_image
+from tcg_arena_intake_app.tcgdex import TCGdexError
 
 PACKAGE_DIR = Path(__file__).resolve().parent
-SyncFunction = Callable[..., Awaitable[CatalogCache]]
+SyncFunction = Callable[..., Awaitable[CatalogManifest]]
 ScanFunction = Callable[..., ScanResult]
 MAX_MULTIPART_OVERHEAD = 128 * 1024
 
@@ -120,25 +123,32 @@ async def _read_single_image_upload(request: Request) -> InMemoryUpload:
 def create_app(
     *,
     cache_path: Path | None = None,
-    sync_function: SyncFunction = synchronize_catalog,
+    manifest_path: Path | None = None,
+    sync_function: SyncFunction = synchronize_catalogs,
     scan_function: ScanFunction = process_card_image,
 ) -> FastAPI:
     app = FastAPI(title=APP_NAME, version=APP_VERSION)
-    resolved_cache_path = cache_path or catalog_cache_path()
+    resolved_legacy_path = cache_path or legacy_catalog_cache_path()
+    resolved_manifest_path = manifest_path or catalog_manifest_path()
     templates = Jinja2Templates(directory=PACKAGE_DIR / "templates")
     sync_lock = asyncio.Lock()
 
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
 
-    async def run_sync() -> CatalogCache:
+    async def run_sync() -> CatalogManifest:
         async with sync_lock:
-            return await sync_function(destination=resolved_cache_path)
+            return await sync_function(
+                languages=ENABLED_CATALOG_LANGUAGES,
+                scope="all",
+                manifest_path=resolved_manifest_path,
+            )
 
     def render_home(
         request: Request,
         *,
         scan: ScanResult | None = None,
         error: str | None = None,
+        catalog_error: str | None = None,
         status_code: int = 200,
     ) -> Response:
         return templates.TemplateResponse(
@@ -147,9 +157,13 @@ def create_app(
             context={
                 "app_name": APP_NAME,
                 "app_version": APP_VERSION,
-                "status": catalog_status(resolved_cache_path),
+                "status": catalog_status(
+                    resolved_manifest_path,
+                    legacy_path=resolved_legacy_path,
+                ),
                 "scan": scan,
                 "error": error,
+                "catalog_error": catalog_error,
                 "max_upload_mib": MAX_UPLOAD_BYTES // (1024 * 1024),
             },
             status_code=status_code,
@@ -181,8 +195,15 @@ def create_app(
         return render_home(request, scan=result)
 
     @app.post("/catalog/sync")
-    async def sync_from_browser() -> RedirectResponse:
-        await run_sync()
+    async def sync_from_browser(request: Request) -> Response:
+        try:
+            await run_sync()
+        except (CatalogSyncError, TCGdexError, CatalogCacheError) as error:
+            return render_home(
+                request,
+                catalog_error=str(error),
+                status_code=502,
+            )
         return RedirectResponse(url="/", status_code=303)
 
     @app.get("/api/health")
@@ -191,12 +212,21 @@ def create_app(
 
     @app.get("/api/catalog/status")
     async def get_catalog_status() -> dict[str, object]:
-        return catalog_status(resolved_cache_path).model_dump(mode="json")
+        return catalog_status(
+            resolved_manifest_path,
+            legacy_path=resolved_legacy_path,
+        ).model_dump(mode="json")
 
     @app.post("/api/catalog/sync")
     async def sync_from_api() -> JSONResponse:
-        await run_sync()
-        status = catalog_status(resolved_cache_path)
+        try:
+            await run_sync()
+        except (CatalogSyncError, TCGdexError, CatalogCacheError) as error:
+            return JSONResponse({"detail": str(error)}, status_code=502)
+        status = catalog_status(
+            resolved_manifest_path,
+            legacy_path=resolved_legacy_path,
+        )
         return JSONResponse(status.model_dump(mode="json"))
 
     @app.post("/api/scan")

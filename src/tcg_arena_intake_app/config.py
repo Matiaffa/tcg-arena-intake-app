@@ -7,10 +7,34 @@ from tcg_arena_intake_app import __version__
 
 APP_NAME = "TCG Arena Intake App"
 APP_VERSION = __version__
-API_LANGUAGE = "en"
 TCGDEX_BASE_URL = "https://api.tcgdex.net/v2"
-SUPPORTED_SERIES_NAMES = ("Mega Evolution", "Scarlet & Violet")
-CACHE_SCHEMA_VERSION = 1
+CATALOG_SCHEMA_VERSION = 2
+LEGACY_CACHE_SCHEMA_VERSION = 1
+ENABLED_CATALOG_LANGUAGES = ("en", "ja")
+SUPPORTED_TCGDEX_LANGUAGES = (
+    "de",
+    "en",
+    "es",
+    "fr",
+    "id",
+    "it",
+    "ja",
+    "ko",
+    "nl",
+    "pl",
+    "pt",
+    "pt-br",
+    "pt-pt",
+    "ru",
+    "th",
+    "zh-cn",
+    "zh-tw",
+)
+SELECTED_SERIES_IDS_BY_LANGUAGE: dict[str, tuple[str, ...]] = {
+    "en": ("me", "sv"),
+}
+TCGDEX_SYNC_CONCURRENCY = 4
+TCGDEX_RETRY_ATTEMPTS = 3
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 ALLOWED_IMAGE_MIME_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 
@@ -24,5 +48,18 @@ def data_dir() -> Path:
     return Path(override).expanduser().resolve() if override else DEFAULT_DATA_DIR
 
 
+def catalog_cache_dir() -> Path:
+    return data_dir() / "cache"
+
+
+def catalog_manifest_path() -> Path:
+    return catalog_cache_dir() / "catalog-manifest.json"
+
+
+def legacy_catalog_cache_path() -> Path:
+    return catalog_cache_dir() / "tcgdex-en.json"
+
+
 def catalog_cache_path() -> Path:
-    return data_dir() / "cache" / f"tcgdex-{API_LANGUAGE}.json"
+    """Compatibility alias for callers that still need the schema-v1 path."""
+    return legacy_catalog_cache_path()

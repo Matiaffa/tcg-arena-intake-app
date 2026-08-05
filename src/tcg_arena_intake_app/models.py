@@ -3,11 +3,105 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+CatalogScope = Literal["selected", "all"]
 
 
 class CardRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    catalog_key: str
+    language: str
+    id: str
+    local_id: str
+    name: str
+    set_id: str | None = None
+    set_name: str | None = None
+    series_id: str | None = None
+    series_name: str | None = None
+    image: str | None = None
+    metadata_complete: bool = True
+
+    @model_validator(mode="after")
+    def validate_catalog_key(self) -> CardRecord:
+        expected = f"{self.language}:{self.id}"
+        if self.catalog_key != expected:
+            raise ValueError(f"catalog_key must be {expected!r}")
+        return self
+
+
+class SetRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    catalog_key: str
+    language: str
+    id: str
+    name: str
+    series_id: str
+    series_name: str
+    card_count_total: int = 0
+    card_count_official: int = 0
+    logo: str | None = None
+    symbol: str | None = None
+
+    @model_validator(mode="after")
+    def validate_catalog_key(self) -> SetRecord:
+        expected = f"{self.language}:{self.id}"
+        if self.catalog_key != expected:
+            raise ValueError(f"catalog_key must be {expected!r}")
+        return self
+
+
+class SeriesRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    catalog_key: str
+    language: str
+    id: str
+    name: str
+    set_ids: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_catalog_key(self) -> SeriesRecord:
+        expected = f"{self.language}:{self.id}"
+        if self.catalog_key != expected:
+            raise ValueError(f"catalog_key must be {expected!r}")
+        return self
+
+
+class CatalogValidationSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_set_count: int = Field(ge=0, default=0)
+    source_card_count: int = Field(ge=0, default=0)
+    missing_image_count: int = Field(ge=0, default=0)
+    duplicate_card_count: int = Field(ge=0, default=0)
+    incomplete_set_count: int = Field(ge=0, default=0)
+    declared_missing_card_count: int | None = Field(default=None, ge=0)
+    unmapped_card_count: int = Field(ge=0, default=0)
+    unlisted_card_count: int = Field(ge=0, default=0)
+    conflicting_card_count: int = Field(ge=0, default=0)
+
+
+class CatalogCache(BaseModel):
+    """One immutable, language-specific TCGdex catalog snapshot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[2] = 2
+    synced_at: datetime
+    language: str
+    scope: CatalogScope
+    source_base_url: str
+    series: list[SeriesRecord]
+    sets: list[SetRecord]
+    cards: list[CardRecord]
+    validation: CatalogValidationSummary = Field(default_factory=CatalogValidationSummary)
+
+
+class LegacyCardRecord(BaseModel):
+    model_config = ConfigDict(extra="ignore")
 
     id: str
     local_id: str
@@ -19,8 +113,8 @@ class CardRecord(BaseModel):
     image: str | None = None
 
 
-class SetRecord(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class LegacySetRecord(BaseModel):
+    model_config = ConfigDict(extra="ignore")
 
     id: str
     name: str
@@ -32,23 +126,73 @@ class SetRecord(BaseModel):
     symbol: str | None = None
 
 
-class SeriesRecord(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class LegacySeriesRecord(BaseModel):
+    model_config = ConfigDict(extra="ignore")
 
     id: str
     name: str
     set_ids: list[str] = Field(default_factory=list)
 
 
-class CatalogCache(BaseModel):
+class LegacyCatalogCache(BaseModel):
+    """Read-only compatibility model for the original schema-v1 cache."""
+
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: int
+    schema_version: Literal[1] = 1
     synced_at: datetime
     language: str
-    supported_series: list[SeriesRecord]
-    sets: list[SetRecord]
-    cards: list[CardRecord]
+    supported_series: list[LegacySeriesRecord]
+    sets: list[LegacySetRecord]
+    cards: list[LegacyCardRecord]
+
+
+class CatalogSnapshotReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    language: str
+    scope: CatalogScope
+    filename: str
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    synced_at: datetime
+    series_count: int = Field(ge=0)
+    set_count: int = Field(ge=0)
+    card_count: int = Field(ge=0)
+    missing_image_count: int = Field(ge=0)
+    incomplete_set_count: int | None = Field(default=None, ge=0)
+    declared_missing_card_count: int | None = Field(default=None, ge=0)
+    validation_issue_count: int = Field(ge=0)
+
+
+class CatalogManifest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[2] = 2
+    activated_at: datetime
+    snapshots: dict[str, CatalogSnapshotReference]
+
+    @model_validator(mode="after")
+    def validate_snapshot_languages(self) -> CatalogManifest:
+        for language, reference in self.snapshots.items():
+            if language != reference.language:
+                raise ValueError("manifest snapshot key must equal reference language")
+        return self
+
+
+class CatalogLanguageStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    language: str
+    scope: CatalogScope | Literal["legacy-selected"]
+    synced_at: datetime
+    series_count: int = Field(ge=0)
+    set_count: int = Field(ge=0)
+    card_count: int = Field(ge=0)
+    missing_image_count: int = Field(ge=0)
+    incomplete_set_count: int = Field(ge=0, default=0)
+    declared_missing_card_count: int = Field(ge=0, default=0)
+    coverage_percent: float | None = Field(default=None, ge=0.0, le=100.0)
+    validation_issue_count: int = Field(ge=0)
 
 
 class CatalogStatus(BaseModel):
@@ -57,11 +201,16 @@ class CatalogStatus(BaseModel):
     available: bool
     cache_path: str
     schema_version: int | None = None
-    synced_at: datetime | None = None
-    language: str | None = None
+    activated_at: datetime | None = None
+    languages: list[CatalogLanguageStatus] = Field(default_factory=list)
     series_count: int = 0
     set_count: int = 0
     card_count: int = 0
+    incomplete_set_count: int = 0
+    declared_missing_card_count: int = 0
+    coverage_percent: float | None = None
+    legacy: bool = False
+    warning: str | None = None
 
 
 class ImagePreview(BaseModel):

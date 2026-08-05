@@ -8,8 +8,13 @@ from collections.abc import Sequence
 import uvicorn
 
 from tcg_arena_intake_app.cache import catalog_status
-from tcg_arena_intake_app.config import catalog_cache_path
-from tcg_arena_intake_app.services.catalog_sync import synchronize_catalog
+from tcg_arena_intake_app.config import (
+    ENABLED_CATALOG_LANGUAGES,
+    SUPPORTED_TCGDEX_LANGUAGES,
+    catalog_manifest_path,
+    legacy_catalog_cache_path,
+)
+from tcg_arena_intake_app.services.catalog_sync import synchronize_catalogs
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -21,7 +26,36 @@ def _parser() -> argparse.ArgumentParser:
     serve_parser.add_argument("--port", default=8000, type=int)
     serve_parser.add_argument("--reload", action="store_true")
 
-    subparsers.add_parser("sync", help="Synchronize the supported TCGdex catalog")
+    sync_parser = subparsers.add_parser(
+        "sync",
+        help="Synchronize language-specific TCGdex catalog snapshots",
+    )
+    language_group = sync_parser.add_mutually_exclusive_group()
+    language_group.add_argument(
+        "--language",
+        action="append",
+        choices=SUPPORTED_TCGDEX_LANGUAGES,
+        help="Language to synchronize; repeat for more than one language",
+    )
+    language_group.add_argument(
+        "--configured-languages",
+        action="store_true",
+        help="Synchronize the configured operational languages (English and Japanese)",
+    )
+    sync_parser.add_argument(
+        "--scope",
+        choices=("selected", "all"),
+        default="selected",
+        help="Use the development series selection or the complete language catalog",
+    )
+    sync_parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=4,
+        choices=range(1, 9),
+        metavar="1-8",
+        help="Maximum simultaneous TCGdex set requests per language (default: 4)",
+    )
     return parser
 
 
@@ -37,6 +71,29 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         return
 
-    destination = catalog_cache_path()
-    asyncio.run(synchronize_catalog(destination=destination))
-    print(json.dumps(catalog_status(destination).model_dump(mode="json"), indent=2))
+    if args.configured_languages:
+        languages = ENABLED_CATALOG_LANGUAGES
+    elif args.language:
+        languages = tuple(args.language)
+    else:
+        languages = ("en",)
+
+    if args.scope == "selected" and any(language != "en" for language in languages):
+        raise SystemExit(
+            "Selected scope is currently configured only for English. "
+            "Use --scope all for Japanese or other languages."
+        )
+
+    asyncio.run(
+        synchronize_catalogs(
+            languages=languages,
+            scope=args.scope,
+            manifest_path=catalog_manifest_path(),
+            concurrency=args.concurrency,
+        )
+    )
+    status = catalog_status(
+        catalog_manifest_path(),
+        legacy_path=legacy_catalog_cache_path(),
+    )
+    print(json.dumps(status.model_dump(mode="json"), indent=2))
